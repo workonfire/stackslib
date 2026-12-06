@@ -161,10 +161,22 @@ class GameEngineTest(unittest.TestCase):
         second_card = Card(CardType.CARD_7, CardColor.YELLOW)
         self.assertEqual(second_card.playable(card), False)
 
+        colored_plus_4 = Card(CardType.CARD_PLUS_4, CardColor.RED)
+        self.assertTrue(Card(CardType.CARD_7, CardColor.RED).playable(colored_plus_4))
+        self.assertFalse(Card(CardType.CARD_7, CardColor.BLUE).playable(colored_plus_4))
+        self.assertTrue(Card(CardType.CARD_WILDCARD, None).playable(colored_plus_4))
+        self.assertTrue(Card(CardType.CARD_PLUS_4, None).playable(colored_plus_4))
+
+        colored_wild = Card(CardType.CARD_WILDCARD, CardColor.GREEN)
+        self.assertTrue(Card(CardType.CARD_2, CardColor.GREEN).playable(colored_wild))
+        self.assertFalse(Card(CardType.CARD_2, CardColor.YELLOW).playable(colored_wild))
+
     def test_card_creation(self):
         self.assertEqual(Card(CardType.CARD_6, CardColor.RED).__repr__(), "6 RED")
         self.assertEqual(Card(CardType.CARD_WILDCARD, None).__repr__(), "WILDCARD")
-        self.assertEqual(Card(CardType.CARD_PLUS_4, CardColor.GREEN).__repr__(), "+4")
+        self.assertEqual(Card(CardType.CARD_WILDCARD, CardColor.BLUE).__repr__(), "WILDCARD BLUE")
+        self.assertEqual(Card(CardType.CARD_PLUS_4, None).__repr__(), "+4")
+        self.assertEqual(Card(CardType.CARD_PLUS_4, CardColor.GREEN).__repr__(), "+4 GREEN")
         self.assertEqual(Card(None, CardColor.GREEN).__repr__(), "* GREEN")
         with self.assertRaises(InvalidCardException):
             self.assertEqual(Card(None, None).__repr__(), "* GREEN")
@@ -177,20 +189,31 @@ class GameEngineTest(unittest.TestCase):
         self.assertEqual(Card.from_str('3 HELLOW'), None)
         self.assertEqual(Card.from_str('WILDCARD'), Card(CardType.CARD_WILDCARD, None))
         self.assertEqual(Card.from_str('+4'), Card(CardType.CARD_PLUS_4, None))
+        self.assertEqual(Card.from_str('+4 RED'), Card(CardType.CARD_PLUS_4, CardColor.RED))
+        self.assertEqual(Card.from_str('WILDCARD BLUE'), Card(CardType.CARD_WILDCARD, CardColor.BLUE))
 
     def test_wildcard(self):
-        for _ in range(50):
-            self.assertEqual(Card(CardType.CARD_WILDCARD, CardColor.GREEN).color, None)
-            self.assertEqual(Card(CardType.CARD_WILDCARD, CardColor.BLUE).card_type, CardType.CARD_WILDCARD)
+        colored_wild = Card(CardType.CARD_WILDCARD, CardColor.GREEN)
+        self.assertEqual(colored_wild.color, CardColor.GREEN)
+        self.assertEqual(colored_wild.card_type, CardType.CARD_WILDCARD)
+        self.assertTrue(colored_wild.is_wild)
+
+        colored_plus_4 = Card(CardType.CARD_PLUS_4, CardColor.RED)
+        self.assertEqual(colored_plus_4.color, CardColor.RED)
+        self.assertEqual(colored_plus_4.card_type, CardType.CARD_PLUS_4)
+        self.assertTrue(colored_plus_4.is_wild)
 
         wildcard: Card = Card(CardType.CARD_WILDCARD, None)
         self.assertEqual(wildcard.is_wild, True)
+        self.assertIsNone(wildcard.color)
         second_wildcard: Card = Card(CardType.CARD_PLUS_4, None)
         self.assertEqual(second_wildcard.is_wild, True)
+        self.assertIsNone(second_wildcard.color)
         not_wildcard: Card = Card(CardType.CARD_4, CardColor.RED)
         self.assertEqual(not_wildcard.is_wild, False)
 
         self.assertEqual(Card(CardType.CARD_WILDCARD, None), Card(CardType.CARD_WILDCARD, None))
+        self.assertNotEqual(Card(CardType.CARD_WILDCARD, None), Card(CardType.CARD_WILDCARD, CardColor.RED))
         self.assertEqual(
             Card(CardType.CARD_6, None).is_wild,
             Card(CardType.CARD_WILDCARD, None) in (CardType.CARD_WILDCARD, CardType.CARD_PLUS_4)
@@ -199,7 +222,13 @@ class GameEngineTest(unittest.TestCase):
     def test_deck(self):
         deck: Deck = Deck()
         deck.draw(10)
-        self.assertEqual(len(deck.draw(100)), 100)
+        drawn = deck.draw(300)
+        self.assertEqual(len(drawn), 300)
+        for card in drawn:
+            if card.is_wild:
+                self.assertIsNone(card.color)
+            else:
+                self.assertIsInstance(card.color, CardColor)
 
     def test_player(self):
         player: Player = Player("Computer")
@@ -382,7 +411,7 @@ class GameEngineTest(unittest.TestCase):
         self.assertEqual(event.type, GameEventType.COLOR_CHANGED)
         self.assertEqual(event.payload['new_color'], CardColor.GREEN)
         self.assertEqual(event.payload['stacked_cards'], [Card(CardType.CARD_PLUS_4, None)])
-        self.assertEqual(table.last_played_card, Card(None, CardColor.GREEN))
+        self.assertEqual(table.last_played_card, Card(CardType.CARD_PLUS_4, CardColor.GREEN))
         self.assertEqual(table.pending_draw, 8)
         self.assertEqual(table.pending_draw_card_type, CardType.CARD_PLUS_4)
         self.assertEqual(table.turn, bob)
@@ -448,13 +477,13 @@ class GameEngineTest(unittest.TestCase):
         p3.hand = [Card(CardType.CARD_PLUS_2, CardColor.GREEN), Card(CardType.CARD_3, CardColor.GREEN)]
 
         table.play(Card(CardType.CARD_PLUS_4, None), p1)
-        table.stack[0] = Card(None, CardColor.GREEN)
+        table.stack[0] = Card(CardType.CARD_PLUS_4, CardColor.GREEN)
         self.assertEqual(table.pending_draw, 4)
         self.assertEqual(table.pending_draw_card_type, CardType.CARD_PLUS_4)
         self.assertEqual(table.turn, p2)
 
         table.play(Card(CardType.CARD_PLUS_4, None), p2)
-        table.stack[0] = Card(None, CardColor.GREEN)
+        table.stack[0] = Card(CardType.CARD_PLUS_4, CardColor.GREEN)
         self.assertEqual(table.pending_draw, 8)
         self.assertEqual(table.turn, p3)
 
@@ -613,9 +642,19 @@ class GameEngineTest(unittest.TestCase):
 
 class ProtocolTest(unittest.TestCase):
     def test_card_round_trip(self):
-        card = Card(CardType.CARD_7, CardColor.RED)
-
-        self.assertEqual(card_from_dict(card_to_dict(card)), card)
+        for card, expected_dict in [
+            (Card(CardType.CARD_7, CardColor.RED), {'type': 'CARD_7', 'color': 'RED'}),
+            (Card(CardType.CARD_WILDCARD, None), {'type': 'CARD_WILDCARD', 'color': None}),
+            (Card(CardType.CARD_PLUS_4, None), {'type': 'CARD_PLUS_4', 'color': None}),
+            (Card(CardType.CARD_WILDCARD, CardColor.YELLOW), {'type': 'CARD_WILDCARD', 'color': 'YELLOW'}),
+            (Card(CardType.CARD_PLUS_4, CardColor.RED), {'type': 'CARD_PLUS_4', 'color': 'RED'}),
+        ]:
+            serialized = card_to_dict(card)
+            self.assertEqual(serialized, expected_dict)
+            deserialized = card_from_dict(serialized)
+            self.assertEqual(deserialized, card)
+            self.assertEqual(deserialized.card_type, card.card_type)
+            self.assertEqual(deserialized.color, card.color)
 
     def test_game_view_hides_other_hands(self):
         alice = Player("alice")
@@ -857,8 +896,10 @@ class ServerTest(unittest.TestCase):
         ))
 
         self.assertEqual(room.game.pending_draw, 8)
-        self.assertEqual(room.game.last_played_card, Card(None, CardColor.BLUE))
+        self.assertEqual(room.game.last_played_card, Card(CardType.CARD_PLUS_4, CardColor.BLUE))
         self.assertEqual(room.game.turn, bob)
+        state_msgs = [msg for msg in bob_socket.messages if msg.get('type') == 'state']
+        self.assertEqual(state_msgs[-1]['state']['top_card'], {'type': 'CARD_PLUS_4', 'color': 'BLUE'})
         event_types = [
             msg['event']['type']
             for msg in bob_socket.messages
@@ -874,6 +915,50 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(room.game.pending_draw, 0)
         self.assertEqual(room.game.turn, alice)
         self.assertEqual(bob_socket.messages[0], {'type': 'info', 'message': 'bob drew 8 cards.'})
+        self.assertEqual(room.game.last_played_card, Card(CardType.CARD_PLUS_4, CardColor.BLUE))
+
+    def test_server_wildcard_preserves_type_and_chosen_color_on_top_card(self):
+        rules = {'starting_cards': 3, 'card_stacking': False}
+        server = UnoServer(rules)
+        room = Room("test", server.rules.copy())
+        alice = Player("alice")
+        bob = Player("bob")
+        alice_socket = ServerRecordingWebSocket()
+        bob_socket = ServerRecordingWebSocket()
+        room.players = {alice.name: alice, bob.name: bob}
+        room.connections = {alice.name: alice_socket, bob.name: bob_socket}
+        room.game = Game([alice, bob], rules)
+        room.game.stack = [Card(CardType.CARD_5, CardColor.RED)]
+        alice.hand = [Card(CardType.CARD_WILDCARD, None), Card(CardType.CARD_1, CardColor.BLUE)]
+        bob.hand = [Card(CardType.CARD_2, CardColor.GREEN), Card(CardType.CARD_3, CardColor.YELLOW)]
+
+        asyncio.run(server._handle_message(
+            room,
+            alice,
+            '{"action": "play", "card": {"type": "CARD_WILDCARD", "color": null}, "color": "GREEN"}',
+        ))
+
+        self.assertEqual(room.game.last_played_card, Card(CardType.CARD_WILDCARD, CardColor.GREEN))
+        state_msgs = [msg for msg in bob_socket.messages if msg.get('type') == 'state']
+        self.assertEqual(state_msgs[-1]['state']['top_card'], {'type': 'CARD_WILDCARD', 'color': 'GREEN'})
+
+        # Non-matching color is rejected, matching color is accepted
+        bob_socket.messages.clear()
+        asyncio.run(server._handle_message(
+            room,
+            bob,
+            '{"action": "play", "card": {"type": "CARD_3", "color": "YELLOW"}}',
+        ))
+        self.assertEqual(bob_socket.messages[0]['type'], 'error')
+
+        bob_socket.messages.clear()
+        asyncio.run(server._handle_message(
+            room,
+            bob,
+            '{"action": "play", "card": {"type": "CARD_2", "color": "GREEN"}}',
+        ))
+        self.assertEqual(room.game.last_played_card, Card(CardType.CARD_2, CardColor.GREEN))
+        self.assertEqual(room.game.turn, alice)
 
     def test_server_draw_until_playable_disabled_enforces_limit(self):
         rules = {

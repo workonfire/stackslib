@@ -21,7 +21,7 @@ class Card:
         self.card_type: Optional[CardType] = card_type
         self.is_wild: bool = self.card_type in (CardType.CARD_WILDCARD, CardType.CARD_PLUS_4)
         self.is_special: bool = self.is_wild or self.card_type in (CardType.CARD_PLUS_2, CardType.CARD_REVERSE, CardType.CARD_SKIP)
-        self.color: Optional[CardColor] = None if self.is_wild else color
+        self.color: Optional[CardColor] = color
         if not isinstance(self.card_type, CardType) and not isinstance(self.color, CardColor):
             raise InvalidCardException
 
@@ -30,7 +30,7 @@ class Card:
             return f'* {self.color.name}'
         card_type_name: str = ' '.join(self.card_type.name.split('_')[1:]).replace('PLUS ', '+')
         # noinspection PyUnresolvedReferences
-        return card_type_name if self.is_wild and self.color is None else f'{card_type_name} {self.color.name}'
+        return card_type_name if self.color is None else f'{card_type_name} {self.color.name}'
 
     def __str__(self) -> str:
         color: str = f'[bright_{self.color.name.lower()}]' if self.color is not None else '[bright_white]'
@@ -64,7 +64,11 @@ class Card:
         :param comparator: card object
         :return: true, if they're similar
         """
-        return self.is_wild or self.card_type == comparator.card_type or self.color == comparator.color
+        return (
+            self.is_wild
+            or (self.card_type is not None and self.card_type == comparator.card_type)
+            or (self.color is not None and self.color == comparator.color)
+        )
 
 
 class Deck:
@@ -79,7 +83,11 @@ class Deck:
     @staticmethod
     def _stack() -> Generator[Card, None, None]:
         card_type: CardType = random.choice([*CardType])
-        color: CardColor = random.choice([*CardColor])
+        color: Optional[CardColor] = (
+            None
+            if card_type in (CardType.CARD_WILDCARD, CardType.CARD_PLUS_4)
+            else random.choice([*CardColor])
+        )
         yield Card(card_type, color)
 
     @property
@@ -185,7 +193,7 @@ class Table:
             if card.is_wild:
                 if player.is_computer:
                     new_color: CardColor = Turn(self).most_reasonable_color
-                    self.stack[0] = Card(None, new_color)
+                    self.stack[0] = Card(card.card_type, new_color)
                     payload: dict[str, Any] = {'player': player, 'new_color': new_color}
                     if stacked_cards:
                         payload['stacked_cards'] = stacked_cards

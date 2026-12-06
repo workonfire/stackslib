@@ -228,8 +228,10 @@ class MultiplayerComputerTest(unittest.TestCase):
         ))
 
         self.assertEqual(room.game.pending_draw, 8)
-        self.assertEqual(room.game.last_played_card, Card(None, CardColor.GREEN))
+        self.assertEqual(room.game.last_played_card, Card(CardType.CARD_PLUS_4, CardColor.GREEN))
         self.assertEqual(room.game.turn, alice)
+        state_msgs = [msg for msg in alice_socket.messages if msg.get('type') == 'state']
+        self.assertEqual(state_msgs[-1]['state']['top_card'], {'type': 'CARD_PLUS_4', 'color': 'GREEN'})
         event_types = [
             msg['event']['type']
             for msg in alice_socket.messages
@@ -237,6 +239,32 @@ class MultiplayerComputerTest(unittest.TestCase):
         ]
         self.assertIn('STACKING_ACTIVE', event_types)
         self.assertIn('COLOR_CHANGED', event_types)
+
+    def test_computer_wildcard_preserves_type_and_chosen_color(self):
+        rules = {'starting_cards': 3, 'card_stacking': False}
+        server = UnoServer(rules)
+        room = Room("test", server.rules.copy())
+        alice_socket = RecordingWebSocket()
+        alice = room.add_player("alice", alice_socket)
+        bot = room.add_computer()
+
+        room.game = Game([alice, bot], rules)
+        room.game.stack = [Card(CardType.CARD_5, CardColor.RED)]
+        alice.hand = [Card(CardType.CARD_6, CardColor.RED), Card(CardType.CARD_1, CardColor.BLUE)]
+        bot.hand = [
+            Card(CardType.CARD_WILDCARD, None),
+            Card(CardType.CARD_9, CardColor.YELLOW),
+        ]
+
+        asyncio.run(server._handle_message(
+            room,
+            alice,
+            '{"action": "play", "card": {"type": "CARD_6", "color": "RED"}}',
+        ))
+
+        self.assertEqual(room.game.last_played_card, Card(CardType.CARD_WILDCARD, CardColor.YELLOW))
+        state_msgs = [msg for msg in alice_socket.messages if msg.get('type') == 'state']
+        self.assertEqual(state_msgs[-1]['state']['top_card'], {'type': 'CARD_WILDCARD', 'color': 'YELLOW'})
 
     def test_computer_respects_draw_until_playable_disabled(self):
         rules = {

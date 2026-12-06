@@ -134,7 +134,7 @@ class Room:
 
 
 class UnoServer:
-    def __init__(self, rules: dict[str, Any] | None = None, computer_turn_delay: float = 0.0) -> None:
+    def __init__(self, rules: dict[str, Any] | None = None, computer_turn_delay: float = 0.5) -> None:
         self.rooms: dict[str, Room] = {}
         self.default_rules = normalize_rules(rules)
         self.computer_turn_delay = computer_turn_delay
@@ -349,7 +349,7 @@ class UnoServer:
             event = game.play(card, player)
             stacked_cards = event.payload.get('stacked_cards') if event.type == GameEventType.AWAIT_COLOR_INPUT else None
             if event.type == GameEventType.AWAIT_COLOR_INPUT:
-                game.stack[0] = Card(None, selected_color)
+                game.stack[0] = Card(card.card_type, selected_color)
                 event = GameEvent(
                     GameEventType.COLOR_CHANGED,
                     {'player': player, 'new_color': selected_color},
