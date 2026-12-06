@@ -1,0 +1,44 @@
+# Maintainer: workonfire <kolucki62@gmail.com>
+# Local test PKGBUILD - builds from the local working tree instead of GitHub.
+# Usage (from this directory):
+#   makepkg -sfci
+
+_pkgname=stackslib
+pkgname=python-stackslib
+pkgver=1.0.0.local
+pkgrel=1
+pkgdesc="UNO card game engine and multiplayer server (local test build)"
+arch=('any')
+url="https://github.com/workonfire/stackslib"
+license=('GPL-3.0-or-later')
+depends=('python' 'python-websockets')
+makedepends=('python-build' 'python-installer' 'python-wheel' 'python-hatchling')
+
+prepare() {
+	local _root="$startdir/.."
+	rm -rf "$srcdir/$_pkgname"
+	mkdir -p "$srcdir/$_pkgname"
+	cp -r \
+		"$_root/pyproject.toml" \
+		"$_root/README.md" \
+		"$_root/LICENSE" \
+		"$_root/src" \
+		"$_root/test" \
+		"$srcdir/$_pkgname/"
+}
+
+build() {
+	cd "$srcdir/$_pkgname"
+	python -m build --wheel --no-isolation
+}
+
+check() {
+	cd "$srcdir/$_pkgname"
+	PYTHONPATH=src python -m unittest discover -s test -p 'test*.py'
+}
+
+package() {
+	cd "$srcdir/$_pkgname"
+	python -m installer --destdir="$pkgdir" dist/*.whl
+	install -Dm644 LICENSE "$pkgdir/usr/share/licenses/${pkgname}/LICENSE"
+}

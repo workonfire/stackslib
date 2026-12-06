@@ -53,6 +53,13 @@ def game_view_for_player(game: Game, player: Player) -> dict[str, Any]:
         'your_turn': game.turn == player,
         'top_card': card_to_dict(game.last_played_card),
         'direction': game.direction,
+        'pending_draw': game.pending_draw,
+        'pending_draw_card_type': (
+            game.pending_draw_card_type.name
+            if game.pending_draw_card_type is not None
+            else None
+        ),
+        'has_drawn_this_turn': game.has_drawn_this_turn,
         'rules': game.rules,
     }
 

@@ -1,0 +1,8 @@
+{
+  "starting_cards": 7,
+  "card_stacking": true,
+  "draw_card_stacking": true,
+  "draw_card_queuing": true,
+  "draw_until_playable": true,
+  "allow_pass": true
+}

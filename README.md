@@ -21,10 +21,38 @@ stackslib-server
 Server options:
 
 ```bash
-stackslib-server --host 127.0.0.1 --port 8765 --starting-cards 7
+stackslib-server --host 127.0.0.1 --port 8765 --rules '{"starting_cards": 7, "card_stacking": true}'
 ```
 
-Use `--disable-card-stacking` to start rooms with card stacking disabled.
+You can pass `--rules` either as an inline JSON object or as a path to a JSON file:
+
+```bash
+stackslib-server --rules ./rules.json
+```
+
+Rules configured with `--rules` apply globally across all rooms on the server.
+
+### Computer players in multiplayer
+
+Any number of computer players can be added to a room in the lobby using WebSocket actions:
+
+- Add one computer (auto-named `computer1`, `computer2`, ...): `{"action": "add_computer"}`
+- Add multiple computers at once: `{"action": "add_computer", "count": 3}`
+- Add a named computer: `{"action": "add_computer", "name": "bot_anna"}`
+- Remove the last computer (or a specific one): `{"action": "remove_computer"}` / `{"action": "remove_computer", "name": "computer1"}`
+
+Computer players automatically take their turns during the game according to all active server rules.
+
+### Custom rules
+
+| Rule | Type | Default | Description |
+| --- | --- | --- | --- |
+| `starting_cards` | `int` (`>= 2`) | `7` | Number of cards dealt to each player at the start of a game. |
+| `card_stacking` | `bool` | `true` | Automatically stack cards of the same type from your hand in one turn (excluding wild and draw cards). |
+| `draw_card_stacking` | `bool` | `false` | Automatically stack `+2` cards with `+2` cards and `+4` cards with `+4` cards from your hand in one turn. |
+| `draw_card_queuing` | `bool` | `false` | Queue `+2` onto `+2` and `+4` onto `+4` across consecutive players, accumulating the draw penalty until a player draws it. |
+| `draw_until_playable` | `bool` | `true` | Allow drawing one card at a time until a playable card is obtained. When `false`, at most one card can be drawn per turn (auto-advancing if still unplayable). |
+| `allow_pass` | `bool` | `true` | Allow players to pass their turn (blocked while a queued draw penalty is active). |
 
 ## API Preview
 These are just **examples**.
@@ -38,7 +66,7 @@ if card.playable(other_card):
 
 - Generating a deck
 ```python
-deck = Deck(size=50)
+deck = Deck()
 cards: list[Card] = deck.draw(15)
 ```
 
@@ -54,18 +82,22 @@ if len(player.hand) == 0:
 - Working with the table
 ```python
 players: list[Player] = [Player('Wzium'), Player('Computer')]
-# Custom rules (W.I.P.)
-rules: dict[str, Any] = {'starting_cards': 7,
-                         'cheats': False,
-                         'card_stacking': True}
+rules: dict[str, Any] = {
+    'starting_cards': 7,
+    'card_stacking': True,
+    'draw_card_stacking': True,
+    'draw_card_queuing': True,
+    'draw_until_playable': True,
+    'allow_pass': True,
+}
 
 table = Table(players, rules)
-table.play(table.turn.hand[0], table.turn) # Gets the user to play the first card 
-print(table.last_played_card) # Get the last player card
+table.play(table.turn.hand[0], table.turn) # Gets the user to play the first card
+print(table.last_played_card) # Get the last played card
 table.deal_card(table.next_turn, 5) # Gives 5 cards to the player in next turn
 ```
 
-- Operating with the game
+- Operating on the game
 ```python
 game = Game(players, rules)
 while game.active:
@@ -77,6 +109,6 @@ while game.active:
 ```python
 turn = Turn(table)
 print(turn.playable_cards) # gets all currently playable cards
-print(turn.most_reasonable_color) # selects the appriopriate color based on how many times it appears
+print(turn.most_reasonable_color) # selects the appropriate color based on how many times it appears
 print(turn.get_result()) # Prints a card to play with
 ```

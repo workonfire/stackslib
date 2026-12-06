@@ -1,22 +1,134 @@
 import asyncio
+import io
 import json
+import tempfile
 import unittest
+from contextlib import redirect_stderr
+from pathlib import Path
+from unittest.mock import patch
 
 from stackslib.game import *
 from stackslib.protocol import card_from_dict, card_to_dict, game_view_for_player, lobby_view
-from stackslib.server import Room, UnoServer
+from stackslib.rules import DEFAULT_RULES, load_rules, normalize_rules
+from stackslib.server import Room, UnoServer, main
 
 
 class ServerRecordingWebSocket:
-    def __init__(self):
+    def __init__(self, incoming_messages: list[str] | None = None):
         self.messages = []
         self.closed = False
+        self._incoming = list(incoming_messages or [])
 
     async def send(self, message):
         self.messages.append(json.loads(message))
 
+    async def recv(self):
+        if not self._incoming:
+            raise EOFError("No more messages")
+        return self._incoming.pop(0)
+
+    def __aiter__(self):
+        return self
+
+    async def __anext__(self):
+        if not self._incoming:
+            raise StopAsyncIteration
+        return self._incoming.pop(0)
+
     async def close(self):
         self.closed = True
+
+
+class ScriptedDeck(Deck):
+    def __init__(self, cards: list[Card]):
+        self._cards = list(cards)
+
+    def draw(self, number: int = 1) -> list[Card]:
+        drawn = []
+        for _ in range(number):
+            if self._cards:
+                drawn.append(self._cards.pop(0))
+            else:
+                drawn.append(self.stack)
+        return drawn
+
+
+class RulesTest(unittest.TestCase):
+    def test_default_rules_do_not_contain_cheats(self):
+        self.assertNotIn('cheats', DEFAULT_RULES)
+        self.assertEqual(
+            set(DEFAULT_RULES.keys()),
+            {
+                'starting_cards',
+                'card_stacking',
+                'draw_card_stacking',
+                'draw_card_queuing',
+                'draw_until_playable',
+                'allow_pass',
+            },
+        )
+
+    def test_normalize_rules_merges_with_defaults(self):
+        rules = normalize_rules({'starting_cards': 5, 'allow_pass': False})
+        self.assertEqual(rules['starting_cards'], 5)
+        self.assertFalse(rules['allow_pass'])
+        self.assertEqual(rules['card_stacking'], DEFAULT_RULES['card_stacking'])
+        self.assertEqual(rules['draw_card_stacking'], DEFAULT_RULES['draw_card_stacking'])
+        self.assertEqual(rules['draw_card_queuing'], DEFAULT_RULES['draw_card_queuing'])
+        self.assertEqual(rules['draw_until_playable'], DEFAULT_RULES['draw_until_playable'])
+
+    def test_normalize_rules_rejects_cheats_and_unknown_rules(self):
+        with self.assertRaises(InvalidRulesError):
+            normalize_rules({'cheats': True})
+        with self.assertRaises(InvalidRulesError):
+            normalize_rules({'unknown_rule': True})
+
+    def test_normalize_rules_validates_types_and_bounds(self):
+        with self.assertRaises(InvalidRulesError):
+            normalize_rules({'starting_cards': 1})
+        with self.assertRaises(InvalidRulesError):
+            normalize_rules({'starting_cards': True})
+        with self.assertRaises(InvalidRulesError):
+            normalize_rules({'card_stacking': 'yes'})
+        with self.assertRaises(InvalidRulesError):
+            normalize_rules({'allow_pass': 1})
+
+    def test_load_rules_from_json_string(self):
+        rules = load_rules(json.dumps({
+            'starting_cards': 4,
+            'card_stacking': False,
+            'draw_card_stacking': True,
+            'draw_card_queuing': True,
+            'draw_until_playable': False,
+            'allow_pass': False,
+        }))
+        self.assertEqual(rules, {
+            'starting_cards': 4,
+            'card_stacking': False,
+            'draw_card_stacking': True,
+            'draw_card_queuing': True,
+            'draw_until_playable': False,
+            'allow_pass': False,
+        })
+
+    def test_load_rules_from_json_file(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            path = Path(tmpdir) / 'rules.json'
+            path.write_text(json.dumps({'starting_cards': 6, 'draw_card_queuing': True}), encoding='utf-8')
+            rules = load_rules(str(path))
+            self.assertEqual(rules['starting_cards'], 6)
+            self.assertTrue(rules['draw_card_queuing'])
+            self.assertEqual(rules['allow_pass'], DEFAULT_RULES['allow_pass'])
+
+    def test_load_rules_rejects_invalid_sources(self):
+        with self.assertRaises(InvalidRulesError):
+            load_rules('{invalid json')
+        with self.assertRaises(InvalidRulesError):
+            load_rules('[]')
+        with self.assertRaises(InvalidRulesError):
+            load_rules('/nonexistent/path/to/rules.json')
+        with self.assertRaises(InvalidRulesError):
+            load_rules('   ')
 
 
 class GameEngineTest(unittest.TestCase):
@@ -104,15 +216,11 @@ class GameEngineTest(unittest.TestCase):
         self.assertEqual(len(player.hand), 7)
 
     def test_table(self):
-        # Creating a table
         players: list[Player] = [Player("Human"), Player("Computer")]
-        rules: dict[str, Any] = {'card_stacking': False,
-                                 'starting_cards': 10}
+        rules: dict[str, Any] = {'card_stacking': False, 'starting_cards': 10}
         table: Table = Table(players, rules)
 
-        # Giving all players an initial set of cards
         try:
-            # Trying to play a random card and checking the deck size
             card: Card = random.choice(table.turn.hand)
             table.play(card, table.turn)
             self.assertEqual(len(table.stack), 2)
@@ -124,11 +232,9 @@ class GameEngineTest(unittest.TestCase):
     def test_queue_order_starting_with_human(self):
         table: Table = Table(
             [Player("Human1"), Player("Computer1"), Player("Human2"), Player("Human3"), Player("Computer2")],
-            {'card_stacking': True,
-             'starting_cards': 10}
+            {'card_stacking': True, 'starting_cards': 10}
         )
-        for i in range(10):
-            # print(f"Current turn: {table.turn.name}. Next turn...")
+        for _ in range(10):
             table.set_next_turn()
 
         table.reverse_queue()
@@ -140,11 +246,9 @@ class GameEngineTest(unittest.TestCase):
     def test_queue_order_starting_with_computer(self):
         table: Table = Table(
             [Player("Computer1"), Player("Computer2"), Player("Human1"), Player("Human2"), Player("Human3")],
-            {'card_stacking': True,
-             'starting_cards': 10}
+            {'card_stacking': True, 'starting_cards': 10}
         )
-        for i in range(10):
-            # print(f"Current turn: {table.turn.name}. Next turn...")
+        for _ in range(10):
             table.set_next_turn()
 
         table.reverse_queue()
@@ -152,6 +256,359 @@ class GameEngineTest(unittest.TestCase):
         table.set_next_turn()
 
         self.assertEqual(table.turn.name, "Human2")
+
+    def test_regular_card_stacking_enabled_and_disabled(self):
+        alice = Player("alice")
+        bob = Player("bob")
+
+        table_enabled = Table([alice, bob], {'starting_cards': 2, 'card_stacking': True})
+        table_enabled.stack = [Card(CardType.CARD_5, CardColor.RED)]
+        alice.hand = [
+            Card(CardType.CARD_5, CardColor.BLUE),
+            Card(CardType.CARD_5, CardColor.GREEN),
+            Card(CardType.CARD_9, CardColor.YELLOW),
+        ]
+        event = table_enabled.play(Card(CardType.CARD_5, CardColor.BLUE), alice)
+        self.assertEqual(event.type, GameEventType.STACKING_ACTIVE)
+        self.assertEqual(event.payload['stacked_cards'], [Card(CardType.CARD_5, CardColor.GREEN)])
+        self.assertEqual(alice.hand, [Card(CardType.CARD_9, CardColor.YELLOW)])
+
+        table_disabled = Table([alice, bob], {'starting_cards': 2, 'card_stacking': False})
+        table_disabled.stack = [Card(CardType.CARD_5, CardColor.RED)]
+        alice.hand = [
+            Card(CardType.CARD_5, CardColor.BLUE),
+            Card(CardType.CARD_5, CardColor.GREEN),
+        ]
+        event = table_disabled.play(Card(CardType.CARD_5, CardColor.BLUE), alice)
+        self.assertEqual(event.type, GameEventType.NO_EVENT)
+        self.assertEqual(alice.hand, [Card(CardType.CARD_5, CardColor.GREEN)])
+
+    def test_draw_card_stacking_disabled_does_not_stack_plus_2_or_plus_4(self):
+        alice = Player("alice")
+        bob = Player("bob")
+        table = Table([alice, bob], {
+            'starting_cards': 2,
+            'card_stacking': True,
+            'draw_card_stacking': False,
+            'draw_card_queuing': False,
+        })
+        table.stack = [Card(CardType.CARD_5, CardColor.RED)]
+        alice.hand = [
+            Card(CardType.CARD_PLUS_2, CardColor.RED),
+            Card(CardType.CARD_PLUS_2, CardColor.BLUE),
+            Card(CardType.CARD_9, CardColor.GREEN),
+        ]
+        bob.hand = [Card(CardType.CARD_1, CardColor.YELLOW)]
+
+        event = table.play(Card(CardType.CARD_PLUS_2, CardColor.RED), alice)
+
+        self.assertEqual(event.type, GameEventType.NO_EVENT)
+        self.assertEqual(len(alice.hand), 2)
+        self.assertIn(Card(CardType.CARD_PLUS_2, CardColor.BLUE), alice.hand)
+        self.assertEqual(len(bob.hand), 3)
+
+        table.turn_index = 0
+        alice.hand = [
+            Card(CardType.CARD_PLUS_4, None),
+            Card(CardType.CARD_PLUS_4, None),
+            Card(CardType.CARD_9, CardColor.GREEN),
+        ]
+        bob.hand = [Card(CardType.CARD_1, CardColor.YELLOW)]
+
+        event = table.play(Card(CardType.CARD_PLUS_4, None), alice)
+
+        self.assertEqual(event.type, GameEventType.AWAIT_COLOR_INPUT)
+        self.assertNotIn('stacked_cards', event.payload)
+        self.assertEqual(len(alice.hand), 2)
+        self.assertEqual(len(bob.hand), 5)
+
+    def test_draw_card_stacking_enabled_stacks_plus_2_and_plus_4(self):
+        alice = Player("alice")
+        bob = Player("bob")
+        table = Table([alice, bob], {
+            'starting_cards': 2,
+            'card_stacking': False,
+            'draw_card_stacking': True,
+            'draw_card_queuing': False,
+        })
+        table.stack = [Card(CardType.CARD_5, CardColor.RED)]
+        alice.hand = [
+            Card(CardType.CARD_PLUS_2, CardColor.RED),
+            Card(CardType.CARD_PLUS_2, CardColor.BLUE),
+            Card(CardType.CARD_9, CardColor.GREEN),
+        ]
+        bob.hand = [Card(CardType.CARD_1, CardColor.YELLOW)]
+
+        event = table.play(Card(CardType.CARD_PLUS_2, CardColor.RED), alice)
+
+        self.assertEqual(event.type, GameEventType.STACKING_ACTIVE)
+        self.assertEqual(event.payload['stacked_cards'], [Card(CardType.CARD_PLUS_2, CardColor.BLUE)])
+        self.assertEqual(alice.hand, [Card(CardType.CARD_9, CardColor.GREEN)])
+        self.assertEqual(len(bob.hand), 5)
+
+        table.turn_index = 0
+        alice.hand = [
+            Card(CardType.CARD_PLUS_4, None),
+            Card(CardType.CARD_PLUS_4, None),
+            Card(CardType.CARD_9, CardColor.GREEN),
+        ]
+        bob.hand = [Card(CardType.CARD_1, CardColor.YELLOW)]
+
+        event = table.play(Card(CardType.CARD_PLUS_4, None), alice)
+
+        self.assertEqual(event.type, GameEventType.AWAIT_COLOR_INPUT)
+        self.assertEqual(event.payload['stacked_cards'], [Card(CardType.CARD_PLUS_4, None)])
+        self.assertEqual(alice.hand, [Card(CardType.CARD_9, CardColor.GREEN)])
+        self.assertEqual(len(bob.hand), 9)
+
+    def test_computer_stacks_plus_4_and_sets_color_with_queuing(self):
+        bot = Player("Computer")
+        bob = Player("bob")
+        table = Table([bot, bob], {
+            'starting_cards': 2,
+            'draw_card_stacking': True,
+            'draw_card_queuing': True,
+        })
+        table.stack = [Card(CardType.CARD_5, CardColor.RED)]
+        bot.hand = [
+            Card(CardType.CARD_PLUS_4, None),
+            Card(CardType.CARD_PLUS_4, None),
+            Card(CardType.CARD_9, CardColor.GREEN),
+        ]
+        bob.hand = [Card(CardType.CARD_1, CardColor.GREEN)]
+
+        event = table.play(Card(CardType.CARD_PLUS_4, None), bot)
+
+        self.assertEqual(event.type, GameEventType.COLOR_CHANGED)
+        self.assertEqual(event.payload['new_color'], CardColor.GREEN)
+        self.assertEqual(event.payload['stacked_cards'], [Card(CardType.CARD_PLUS_4, None)])
+        self.assertEqual(table.last_played_card, Card(None, CardColor.GREEN))
+        self.assertEqual(table.pending_draw, 8)
+        self.assertEqual(table.pending_draw_card_type, CardType.CARD_PLUS_4)
+        self.assertEqual(table.turn, bob)
+
+    def test_draw_card_queuing_plus_2_chain_across_five_players(self):
+        players = [Player(f"p{i}") for i in range(1, 6)]
+        table = Table(players, {
+            'starting_cards': 2,
+            'card_stacking': False,
+            'draw_card_stacking': False,
+            'draw_card_queuing': True,
+        })
+        table.stack = [Card(CardType.CARD_5, CardColor.RED)]
+        players[0].hand = [Card(CardType.CARD_PLUS_2, CardColor.RED), Card(CardType.CARD_1, CardColor.BLUE)]
+        players[1].hand = [Card(CardType.CARD_PLUS_2, CardColor.GREEN), Card(CardType.CARD_2, CardColor.BLUE)]
+        players[2].hand = [Card(CardType.CARD_PLUS_2, CardColor.YELLOW), Card(CardType.CARD_3, CardColor.BLUE)]
+        players[3].hand = [
+            Card(CardType.CARD_PLUS_4, None),
+            Card(CardType.CARD_9, CardColor.YELLOW),
+        ]
+        players[4].hand = [Card(CardType.CARD_8, CardColor.YELLOW)]
+
+        table.play(Card(CardType.CARD_PLUS_2, CardColor.RED), players[0])
+        self.assertEqual(table.pending_draw, 2)
+        self.assertEqual(table.pending_draw_card_type, CardType.CARD_PLUS_2)
+        self.assertEqual(table.turn, players[1])
+        self.assertEqual(len(players[1].hand), 2)
+
+        table.play(Card(CardType.CARD_PLUS_2, CardColor.GREEN), players[1])
+        self.assertEqual(table.pending_draw, 4)
+        self.assertEqual(table.turn, players[2])
+
+        table.play(Card(CardType.CARD_PLUS_2, CardColor.YELLOW), players[2])
+        self.assertEqual(table.pending_draw, 6)
+        self.assertEqual(table.turn, players[3])
+
+        # Player 4 cannot counter +2 with +4 or normal card, nor pass
+        with self.assertRaises(CardNotPlayableError):
+            table.play(Card(CardType.CARD_PLUS_4, None), players[3])
+        with self.assertRaises(CardNotPlayableError):
+            table.play(Card(CardType.CARD_9, CardColor.YELLOW), players[3])
+        with self.assertRaises(TurnPassNotAllowedError):
+            table.pass_turn(players[3])
+
+        # Player 4 draws the accumulated 6 cards and turn advances to player 5
+        drawn = table.draw_card(players[3])
+        self.assertEqual(len(drawn), 6)
+        self.assertEqual(len(players[3].hand), 8)
+        self.assertEqual(table.pending_draw, 0)
+        self.assertIsNone(table.pending_draw_card_type)
+        self.assertEqual(table.turn, players[4])
+
+    def test_draw_card_queuing_plus_4_chain_and_type_restriction(self):
+        p1, p2, p3 = Player("p1"), Player("p2"), Player("p3")
+        table = Table([p1, p2, p3], {
+            'starting_cards': 2,
+            'draw_card_stacking': False,
+            'draw_card_queuing': True,
+        })
+        table.stack = [Card(CardType.CARD_5, CardColor.RED)]
+        p1.hand = [Card(CardType.CARD_PLUS_4, None), Card(CardType.CARD_1, CardColor.BLUE)]
+        p2.hand = [Card(CardType.CARD_PLUS_4, None), Card(CardType.CARD_2, CardColor.BLUE)]
+        p3.hand = [Card(CardType.CARD_PLUS_2, CardColor.GREEN), Card(CardType.CARD_3, CardColor.GREEN)]
+
+        table.play(Card(CardType.CARD_PLUS_4, None), p1)
+        table.stack[0] = Card(None, CardColor.GREEN)
+        self.assertEqual(table.pending_draw, 4)
+        self.assertEqual(table.pending_draw_card_type, CardType.CARD_PLUS_4)
+        self.assertEqual(table.turn, p2)
+
+        table.play(Card(CardType.CARD_PLUS_4, None), p2)
+        table.stack[0] = Card(None, CardColor.GREEN)
+        self.assertEqual(table.pending_draw, 8)
+        self.assertEqual(table.turn, p3)
+
+        # +2 cannot be played on queued +4 even if color matches
+        with self.assertRaises(CardNotPlayableError):
+            table.play(Card(CardType.CARD_PLUS_2, CardColor.GREEN), p3)
+
+        drawn = table.draw_card(p3)
+        self.assertEqual(len(drawn), 8)
+        self.assertEqual(len(p3.hand), 10)
+        self.assertEqual(table.pending_draw, 0)
+        self.assertEqual(table.turn, p1)
+
+    def test_draw_card_stacking_combined_with_queuing(self):
+        p1, p2, p3 = Player("p1"), Player("p2"), Player("p3")
+        table = Table([p1, p2, p3], {
+            'starting_cards': 2,
+            'draw_card_stacking': True,
+            'draw_card_queuing': True,
+        })
+        table.stack = [Card(CardType.CARD_5, CardColor.RED)]
+        p1.hand = [
+            Card(CardType.CARD_PLUS_2, CardColor.RED),
+            Card(CardType.CARD_PLUS_2, CardColor.BLUE),
+            Card(CardType.CARD_1, CardColor.GREEN),
+        ]
+        p2.hand = [
+            Card(CardType.CARD_PLUS_2, CardColor.YELLOW),
+            Card(CardType.CARD_PLUS_2, CardColor.GREEN),
+            Card(CardType.CARD_2, CardColor.BLUE),
+        ]
+        p3.hand = [Card(CardType.CARD_3, CardColor.RED)]
+
+        table.play(Card(CardType.CARD_PLUS_2, CardColor.RED), p1)
+        self.assertEqual(table.pending_draw, 4)
+        table.play(Card(CardType.CARD_PLUS_2, CardColor.YELLOW), p2)
+        self.assertEqual(table.pending_draw, 8)
+
+        drawn = table.draw_card(p3)
+        self.assertEqual(len(drawn), 8)
+        self.assertEqual(table.pending_draw, 0)
+
+    def test_draw_until_playable_enabled(self):
+        alice = Player("alice")
+        bob = Player("bob")
+        table = Table([alice, bob], {
+            'starting_cards': 2,
+            'draw_until_playable': True,
+            'allow_pass': False,
+        })
+        table.deck = ScriptedDeck([
+            Card(CardType.CARD_8, CardColor.GREEN),
+            Card(CardType.CARD_9, CardColor.YELLOW),
+            Card(CardType.CARD_5, CardColor.BLUE),
+        ])
+        table.stack = [Card(CardType.CARD_5, CardColor.RED)]
+        alice.hand = [Card(CardType.CARD_1, CardColor.BLUE)]
+        bob.hand = [Card(CardType.CARD_2, CardColor.BLUE)]
+
+        # Draw 1: not playable -> still alice's turn
+        drawn1 = table.draw_card(alice)
+        self.assertEqual(drawn1, [Card(CardType.CARD_8, CardColor.GREEN)])
+        self.assertEqual(table.turn, alice)
+
+        # Draw 2: still not playable -> still alice's turn
+        drawn2 = table.draw_card(alice)
+        self.assertEqual(drawn2, [Card(CardType.CARD_9, CardColor.YELLOW)])
+        self.assertEqual(table.turn, alice)
+
+        # Draw 3: playable (5 BLUE matches 5 RED) -> still alice's turn, but cannot draw again
+        drawn3 = table.draw_card(alice)
+        self.assertEqual(drawn3, [Card(CardType.CARD_5, CardColor.BLUE)])
+        self.assertEqual(table.turn, alice)
+
+        with self.assertRaises(DrawNotAllowedError):
+            table.draw_card(alice)
+
+        table.play(Card(CardType.CARD_5, CardColor.BLUE), alice)
+        self.assertEqual(table.turn, bob)
+
+    def test_draw_until_playable_disabled_max_one_card_per_turn(self):
+        alice = Player("alice")
+        bob = Player("bob")
+        table = Table([alice, bob], {
+            'starting_cards': 2,
+            'draw_until_playable': False,
+            'allow_pass': False,
+        })
+        table.deck = ScriptedDeck([
+            Card(CardType.CARD_8, CardColor.GREEN),
+            Card(CardType.CARD_5, CardColor.BLUE),
+        ])
+        table.stack = [Card(CardType.CARD_5, CardColor.RED)]
+        alice.hand = [Card(CardType.CARD_1, CardColor.BLUE)]
+        bob.hand = [Card(CardType.CARD_2, CardColor.YELLOW)]
+
+        # Alice draws an unplayable card -> turn auto-advances to Bob (no deadlock with allow_pass=False)
+        drawn1 = table.draw_card(alice)
+        self.assertEqual(drawn1, [Card(CardType.CARD_8, CardColor.GREEN)])
+        self.assertEqual(table.turn, bob)
+
+        # Bob draws a playable card -> stays on Bob's turn, but Bob cannot draw a second card
+        drawn2 = table.draw_card(bob)
+        self.assertEqual(drawn2, [Card(CardType.CARD_5, CardColor.BLUE)])
+        self.assertEqual(table.turn, bob)
+        self.assertTrue(table.has_drawn_this_turn)
+
+        with self.assertRaises(DrawNotAllowedError):
+            table.draw_card(bob)
+
+        table.play(Card(CardType.CARD_5, CardColor.BLUE), bob)
+        self.assertEqual(table.turn, alice)
+        self.assertFalse(table.has_drawn_this_turn)
+
+    def test_allow_pass_rule(self):
+        alice = Player("alice")
+        bob = Player("bob")
+
+        table_pass_enabled = Table([alice, bob], {'starting_cards': 2, 'allow_pass': True})
+        table_pass_enabled.pass_turn(alice)
+        self.assertEqual(table_pass_enabled.turn, bob)
+
+        table_pass_disabled = Table([alice, bob], {'starting_cards': 2, 'allow_pass': False})
+        with self.assertRaises(TurnPassNotAllowedError):
+            table_pass_disabled.pass_turn(alice)
+        self.assertEqual(table_pass_disabled.turn, alice)
+
+    def test_turn_get_result_respects_rules(self):
+        bot = Player("Computer")
+        bob = Player("bob")
+        table = Table([bot, bob], {
+            'starting_cards': 2,
+            'draw_until_playable': False,
+            'draw_card_queuing': True,
+        })
+        table.deck = ScriptedDeck([Card(CardType.CARD_9, CardColor.GREEN)])
+        table.stack = [Card(CardType.CARD_5, CardColor.RED)]
+        bot.hand = [Card(CardType.CARD_1, CardColor.BLUE)]
+
+        result = Turn(table).get_result()
+        self.assertIsNone(result)
+        self.assertEqual(len(bot.hand), 2)
+        self.assertEqual(table.turn, bob)
+
+        # Pending draw with no matching card causes bot to draw penalty and return None
+        table.turn_index = 0
+        table.pending_draw = 4
+        table.pending_draw_card_type = CardType.CARD_PLUS_2
+        bot.hand = [Card(CardType.CARD_1, CardColor.RED)]
+        result = Turn(table).get_result()
+        self.assertIsNone(result)
+        self.assertEqual(len(bot.hand), 5)
+        self.assertEqual(table.pending_draw, 0)
+        self.assertEqual(table.turn, bob)
 
 
 class ProtocolTest(unittest.TestCase):
@@ -163,7 +620,7 @@ class ProtocolTest(unittest.TestCase):
     def test_game_view_hides_other_hands(self):
         alice = Player("alice")
         bob = Player("bob")
-        game = Game([alice, bob], {'starting_cards': 3, 'cheats': False, 'card_stacking': False})
+        game = Game([alice, bob], {'starting_cards': 3, 'card_stacking': False})
 
         view = game_view_for_player(game, alice)
 
@@ -171,9 +628,13 @@ class ProtocolTest(unittest.TestCase):
         self.assertEqual(view['players'][0]['cards'], 3)
         self.assertEqual(view['players'][1]['cards'], 3)
         self.assertNotIn('hand', view['players'][1])
+        self.assertEqual(view['pending_draw'], 0)
+        self.assertIsNone(view['pending_draw_card_type'])
+        self.assertFalse(view['has_drawn_this_turn'])
+        self.assertNotIn('cheats', view['rules'])
 
     def test_lobby_view_includes_server_rules(self):
-        rules = {'starting_cards': 5, 'cheats': False, 'card_stacking': False}
+        rules = normalize_rules({'starting_cards': 5, 'card_stacking': False})
 
         view = lobby_view("test", [Player("alice")], rules)
 
@@ -182,7 +643,7 @@ class ProtocolTest(unittest.TestCase):
 
 class ServerTest(unittest.TestCase):
     def test_remove_connection_removes_player_from_room(self):
-        room = Room("test", {'starting_cards': 3, 'cheats': False, 'card_stacking': False})
+        room = Room("test", normalize_rules({'starting_cards': 3, 'card_stacking': False}))
         websocket = object()
         player = Player("alice")
         room.players[player.name] = player
@@ -195,9 +656,9 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(room.connections, {})
 
     def test_game_ends_when_less_than_two_players_remain(self):
-        rules = {'starting_cards': 3, 'cheats': False, 'card_stacking': False}
+        rules = {'starting_cards': 3, 'card_stacking': False}
         server = UnoServer(rules)
-        room = Room("test", rules)
+        room = Room("test", server.rules.copy())
         alice = Player("alice")
         bob = Player("bob")
         room.players = {alice.name: alice}
@@ -208,10 +669,27 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(room.game.players, [alice])
         self.assertFalse(room.game.active)
 
-    def test_start_replaces_active_game_that_already_has_winner(self):
-        rules = {'starting_cards': 3, 'cheats': False, 'card_stacking': False}
+    def test_disconnecting_current_turn_player_clears_pending_draw(self):
+        rules = {'starting_cards': 3, 'draw_card_queuing': True}
         server = UnoServer(rules)
-        room = Room("test", rules)
+        room = Room("test", server.rules.copy())
+        alice, bob, charlie = Player("alice"), Player("bob"), Player("charlie")
+        room.players = {alice.name: alice, charlie.name: charlie}
+        room.game = Game([alice, bob, charlie], rules)
+        room.game.turn_index = 1
+        room.game.pending_draw = 6
+        room.game.pending_draw_card_type = CardType.CARD_PLUS_2
+
+        asyncio.run(server._remove_players_from_game(room, [bob]))
+
+        self.assertEqual(room.game.pending_draw, 0)
+        self.assertIsNone(room.game.pending_draw_card_type)
+        self.assertEqual(room.game.turn, charlie)
+
+    def test_start_replaces_active_game_that_already_has_winner(self):
+        rules = {'starting_cards': 3, 'card_stacking': False}
+        server = UnoServer(rules)
+        room = Room("test", server.rules.copy())
         alice = Player("alice")
         bob = Player("bob")
         alice_socket = ServerRecordingWebSocket()
@@ -230,9 +708,9 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(bob_socket.messages[0], {'type': 'info', 'message': 'Game started.'})
 
     def test_start_announces_game_chat_command(self):
-        rules = {'starting_cards': 3, 'cheats': False, 'card_stacking': False}
+        rules = {'starting_cards': 3, 'card_stacking': False}
         server = UnoServer(rules)
-        room = Room("test", rules)
+        room = Room("test", server.rules.copy())
         alice = Player("alice")
         bob = Player("bob")
         alice_socket = ServerRecordingWebSocket()
@@ -252,9 +730,9 @@ class ServerTest(unittest.TestCase):
         )
 
     def test_chat_broadcasts_to_every_connected_player(self):
-        rules = {'starting_cards': 3, 'cheats': False, 'card_stacking': False}
+        rules = {'starting_cards': 3, 'card_stacking': False}
         server = UnoServer(rules)
-        room = Room("test", rules)
+        room = Room("test", server.rules.copy())
         alice = Player("alice")
         bob = Player("bob")
         alice_socket = ServerRecordingWebSocket()
@@ -268,9 +746,9 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(bob_socket.messages[0], {'type': 'chat', 'player': 'alice', 'message': 'hello'})
 
     def test_blank_chat_returns_error_to_sender(self):
-        rules = {'starting_cards': 3, 'cheats': False, 'card_stacking': False}
+        rules = {'starting_cards': 3, 'card_stacking': False}
         server = UnoServer(rules)
-        room = Room("test", rules)
+        room = Room("test", server.rules.copy())
         alice = Player("alice")
         alice_socket = ServerRecordingWebSocket()
         room.players = {alice.name: alice}
@@ -281,9 +759,9 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(alice_socket.messages[0], {'type': 'error', 'message': 'Chat message cannot be empty.'})
 
     def test_play_card_broadcasts_info_to_every_connected_player(self):
-        rules = {'starting_cards': 3, 'cheats': False, 'card_stacking': False}
+        rules = {'starting_cards': 3, 'card_stacking': False}
         server = UnoServer(rules)
-        room = Room("test", rules)
+        room = Room("test", server.rules.copy())
         alice = Player("alice")
         bob = Player("bob")
         alice_socket = ServerRecordingWebSocket()
@@ -308,10 +786,164 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(alice_socket.messages[0], expected)
         self.assertEqual(bob_socket.messages[0], expected)
 
-    def test_leave_broadcasts_info_to_every_connected_player(self):
-        rules = {'starting_cards': 3, 'cheats': False, 'card_stacking': False}
+    def test_server_rules_are_independent_of_room(self):
+        custom_rules = {'starting_cards': 4, 'allow_pass': False, 'draw_card_queuing': True}
+        server = UnoServer(custom_rules)
+
+        ws1 = ServerRecordingWebSocket([
+            json.dumps({'action': 'join', 'room': 'room-a', 'name': 'alice', 'rules': {'allow_pass': True}}),
+        ])
+        ws2 = ServerRecordingWebSocket([
+            json.dumps({'action': 'join', 'room': 'room-b', 'name': 'bob'}),
+        ])
+
+        async def run_joins():
+            await server.handler(ws1)
+            await server.handler(ws2)
+
+        asyncio.run(run_joins())
+
+        lobby_a = [msg for msg in ws1.messages if msg.get('type') == 'lobby'][0]
+        lobby_b = [msg for msg in ws2.messages if msg.get('type') == 'lobby'][0]
+        self.assertEqual(lobby_a['rules'], server.rules)
+        self.assertEqual(lobby_b['rules'], server.rules)
+        self.assertFalse(lobby_a['rules']['allow_pass'])
+
+    def test_server_pass_rejected_when_allow_pass_disabled(self):
+        rules = {'starting_cards': 3, 'allow_pass': False}
         server = UnoServer(rules)
-        room = Room("test", rules)
+        room = Room("test", server.rules.copy())
+        alice = Player("alice")
+        bob = Player("bob")
+        alice_socket = ServerRecordingWebSocket()
+        bob_socket = ServerRecordingWebSocket()
+        room.players = {alice.name: alice, bob.name: bob}
+        room.connections = {alice.name: alice_socket, bob.name: bob_socket}
+        room.game = Game([alice, bob], rules)
+
+        asyncio.run(server._handle_message(room, alice, '{"action": "pass"}'))
+
+        self.assertEqual(alice_socket.messages[0]['type'], 'error')
+        self.assertEqual(room.game.turn, alice)
+
+    def test_server_draw_queuing_and_stacking_plus_4(self):
+        rules = {
+            'starting_cards': 3,
+            'draw_card_stacking': True,
+            'draw_card_queuing': True,
+        }
+        server = UnoServer(rules)
+        room = Room("test", server.rules.copy())
+        alice = Player("alice")
+        bob = Player("bob")
+        alice_socket = ServerRecordingWebSocket()
+        bob_socket = ServerRecordingWebSocket()
+        room.players = {alice.name: alice, bob.name: bob}
+        room.connections = {alice.name: alice_socket, bob.name: bob_socket}
+        room.game = Game([alice, bob], rules)
+        room.game.stack = [Card(CardType.CARD_5, CardColor.RED)]
+        alice.hand = [
+            Card(CardType.CARD_PLUS_4, None),
+            Card(CardType.CARD_PLUS_4, None),
+            Card(CardType.CARD_1, CardColor.GREEN),
+        ]
+        bob.hand = [Card(CardType.CARD_2, CardColor.BLUE)]
+
+        asyncio.run(server._handle_message(
+            room,
+            alice,
+            '{"action": "play", "card": {"type": "CARD_PLUS_4", "color": null}, "color": "BLUE"}',
+        ))
+
+        self.assertEqual(room.game.pending_draw, 8)
+        self.assertEqual(room.game.last_played_card, Card(None, CardColor.BLUE))
+        self.assertEqual(room.game.turn, bob)
+        event_types = [
+            msg['event']['type']
+            for msg in bob_socket.messages
+            if msg.get('type') == 'event'
+        ]
+        self.assertIn('STACKING_ACTIVE', event_types)
+        self.assertIn('COLOR_CHANGED', event_types)
+
+        bob_socket.messages.clear()
+        asyncio.run(server._handle_message(room, bob, '{"action": "draw"}'))
+
+        self.assertEqual(len(bob.hand), 9)
+        self.assertEqual(room.game.pending_draw, 0)
+        self.assertEqual(room.game.turn, alice)
+        self.assertEqual(bob_socket.messages[0], {'type': 'info', 'message': 'bob drew 8 cards.'})
+
+    def test_server_draw_until_playable_disabled_enforces_limit(self):
+        rules = {
+            'starting_cards': 3,
+            'draw_until_playable': False,
+            'allow_pass': True,
+        }
+        server = UnoServer(rules)
+        room = Room("test", server.rules.copy())
+        alice = Player("alice")
+        bob = Player("bob")
+        alice_socket = ServerRecordingWebSocket()
+        bob_socket = ServerRecordingWebSocket()
+        room.players = {alice.name: alice, bob.name: bob}
+        room.connections = {alice.name: alice_socket, bob.name: bob_socket}
+        room.game = Game([alice, bob], rules)
+        room.game.deck = ScriptedDeck([Card(CardType.CARD_5, CardColor.BLUE)])
+        room.game.stack = [Card(CardType.CARD_5, CardColor.RED)]
+        alice.hand = [Card(CardType.CARD_1, CardColor.GREEN)]
+        bob.hand = [Card(CardType.CARD_2, CardColor.YELLOW)]
+
+        asyncio.run(server._handle_message(room, alice, '{"action": "draw"}'))
+        self.assertEqual(room.game.turn, alice)
+
+        alice_socket.messages.clear()
+        asyncio.run(server._handle_message(room, alice, '{"action": "draw"}'))
+        self.assertEqual(alice_socket.messages[0]['type'], 'error')
+
+    def test_cli_main_accepts_rules_json_and_file(self):
+        captured = {}
+
+        async def fake_serve(host, port, rules):
+            captured['host'] = host
+            captured['port'] = port
+            captured['rules'] = rules
+
+        with patch('stackslib.server.serve', side_effect=fake_serve):
+            with patch('sys.argv', ['stackslib-server', '--rules', '{"starting_cards": 5, "allow_pass": false}']):
+                main()
+
+        self.assertEqual(captured['rules']['starting_cards'], 5)
+        self.assertFalse(captured['rules']['allow_pass'])
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            rules_file = Path(tmpdir) / 'custom_rules.json'
+            rules_file.write_text(json.dumps({'draw_card_queuing': True, 'draw_card_stacking': True}), encoding='utf-8')
+            with patch('stackslib.server.serve', side_effect=fake_serve):
+                with patch('sys.argv', ['stackslib-server', '--rules', str(rules_file)]):
+                    main()
+
+        self.assertTrue(captured['rules']['draw_card_queuing'])
+        self.assertTrue(captured['rules']['draw_card_stacking'])
+
+    def test_cli_main_rejects_removed_flags_and_invalid_rules(self):
+        with redirect_stderr(io.StringIO()):
+            with patch('sys.argv', ['stackslib-server', '--disable-card-stacking']):
+                with self.assertRaises(SystemExit):
+                    main()
+
+            with patch('sys.argv', ['stackslib-server', '--starting-cards', '5']):
+                with self.assertRaises(SystemExit):
+                    main()
+
+            with patch('sys.argv', ['stackslib-server', '--rules', '{"cheats": true}']):
+                with self.assertRaises(SystemExit):
+                    main()
+
+    def test_leave_broadcasts_info_to_every_connected_player(self):
+        rules = {'starting_cards': 3, 'card_stacking': False}
+        server = UnoServer(rules)
+        room = Room("test", server.rules.copy())
         alice = Player("alice")
         bob = Player("bob")
         alice_socket = ServerRecordingWebSocket()
@@ -326,9 +958,9 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(bob_socket.messages[0], {'type': 'info', 'message': 'alice left test.'})
 
     def test_departure_announcement_is_not_duplicated(self):
-        rules = {'starting_cards': 3, 'cheats': False, 'card_stacking': False}
+        rules = {'starting_cards': 3, 'card_stacking': False}
         server = UnoServer(rules)
-        room = Room("test", rules)
+        room = Room("test", server.rules.copy())
         alice = Player("alice")
         bob = Player("bob")
         bob_socket = ServerRecordingWebSocket()
@@ -342,9 +974,9 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(bob_socket.messages[0], {'type': 'info', 'message': 'alice left test.'})
 
     def test_departure_announcement_is_logged_on_server(self):
-        rules = {'starting_cards': 3, 'cheats': False, 'card_stacking': False}
+        rules = {'starting_cards': 3, 'card_stacking': False}
         server = UnoServer(rules)
-        room = Room("test", rules)
+        room = Room("test", server.rules.copy())
 
         with self.assertLogs(level='INFO') as logs:
             asyncio.run(server._announce_player_left(room, Player("alice")))
@@ -352,9 +984,9 @@ class ServerTest(unittest.TestCase):
         self.assertIn("INFO:root:alice left room test", logs.output)
 
     def test_leave_is_announced_before_game_is_ended(self):
-        rules = {'starting_cards': 3, 'cheats': False, 'card_stacking': False}
+        rules = {'starting_cards': 3, 'card_stacking': False}
         server = UnoServer(rules)
-        room = Room("test", rules)
+        room = Room("test", server.rules.copy())
         alice = Player("alice")
         bob = Player("bob")
         bob_socket = ServerRecordingWebSocket()

@@ -2,12 +2,19 @@ import asyncio
 import argparse
 import json
 import logging
+import random
 from dataclasses import dataclass, field
 from typing import Any
 
 from stackslib.enums import CardColor, GameEventType
-from stackslib.exceptions import CardNotInPossessionError, CardNotPlayableError
-from stackslib.game import Card, Game, GameEvent, Player
+from stackslib.exceptions import (
+    CardNotInPossessionError,
+    CardNotPlayableError,
+    DrawNotAllowedError,
+    InvalidRulesError,
+    TurnPassNotAllowedError,
+)
+from stackslib.game import Card, Game, GameEvent, Player, Turn
 from stackslib.protocol import (
     card_from_dict,
     card_to_dict,
@@ -17,13 +24,7 @@ from stackslib.protocol import (
     lobby_view,
     state_message,
 )
-
-
-DEFAULT_RULES: dict[str, Any] = {
-    'starting_cards': 7,
-    'cheats': False,
-    'card_stacking': True,
-}
+from stackslib.rules import DEFAULT_RULES, load_rules, normalize_rules
 
 
 @dataclass
@@ -34,6 +35,7 @@ class Room:
     connections: dict[str, Any] = field(default_factory=dict)
     announced_departures: set[str] = field(default_factory=set)
     game: Game | None = None
+    computer_turn_in_progress: bool = False
 
     @property
     def started(self) -> bool:
@@ -56,10 +58,54 @@ class Room:
         if name in self.players:
             raise ValueError("That player name is already taken in this room.")
         self.announced_departures.discard(name)
-        player = Player(name)
+        player = Player(name, is_computer=False)
         self.players[name] = player
         self.connections[name] = websocket
         return player
+
+    def _next_computer_name(self) -> str:
+        index = 1
+        while f"computer{index}" in self.players:
+            index += 1
+        return f"computer{index}"
+
+    def add_computer(self, name: str | None = None) -> Player:
+        if self.started:
+            raise ValueError("This game has already started.")
+        if name is not None:
+            normalized_name = name.strip().lower()
+            if not normalized_name:
+                raise ValueError("Computer name cannot be empty.")
+            if normalized_name in self.players:
+                raise ValueError("That player name is already taken in this room.")
+            computer_name = normalized_name
+        else:
+            computer_name = self._next_computer_name()
+        player = Player(computer_name, is_computer=True)
+        self.players[computer_name] = player
+        return player
+
+    def remove_computer(self, name: str | None = None) -> Player:
+        if self.started:
+            raise ValueError("This game has already started.")
+        if name is not None:
+            normalized_name = name.strip().lower()
+            player = self.players.get(normalized_name)
+            if player is None:
+                raise ValueError("Computer player not found.")
+            if not player.is_computer:
+                raise ValueError("Only computer players can be removed.")
+            del self.players[normalized_name]
+            return player
+
+        computer_names = [
+            player_name for player_name, player in self.players.items()
+            if player.is_computer
+        ]
+        if not computer_names:
+            raise ValueError("There are no computer players in this room.")
+        last_name = computer_names[-1]
+        return self.players.pop(last_name)
 
     def remove_connection(self, websocket: Any) -> list[Player]:
         disconnected = [
@@ -76,11 +122,10 @@ class Room:
 
 
 class UnoServer:
-    def __init__(self, rules: dict[str, Any] | None = None) -> None:
+    def __init__(self, rules: dict[str, Any] | None = None, computer_turn_delay: float = 0.0) -> None:
         self.rooms: dict[str, Room] = {}
-        self.rules = DEFAULT_RULES.copy()
-        self.rules.update(rules or {})
-        self.rules['cheats'] = False
+        self.rules = normalize_rules(rules)
+        self.computer_turn_delay = computer_turn_delay
 
     async def handler(self, websocket: Any) -> None:
         room: Room | None = None
@@ -131,6 +176,10 @@ class UnoServer:
         action = message.get('action')
         if action == 'start':
             await self._start_game(room)
+        elif action == 'add_computer':
+            await self._add_computer(room, player, message)
+        elif action == 'remove_computer':
+            await self._remove_computer(room, player, message)
         elif action == 'play':
             await self._play_card(room, player, message)
         elif action == 'draw':
@@ -145,6 +194,53 @@ class UnoServer:
         else:
             await self._send(room.connections[player.name], error_message(f"Unknown action: {action}"))
 
+    async def _add_computer(self, room: Room, player: Player, message: dict[str, Any]) -> None:
+        count = message.get('count', 1)
+        name = message.get('name')
+        if not isinstance(count, int) or isinstance(count, bool) or count < 1:
+            await self._send(room.connections[player.name], error_message("Computer count must be a positive integer."))
+            return
+        if name is not None and count != 1:
+            await self._send(
+                room.connections[player.name],
+                error_message("Cannot specify a single name when adding multiple computers."),
+            )
+            return
+
+        added_computers: list[Player] = []
+        try:
+            for _ in range(count):
+                computer = room.add_computer(str(name) if name is not None else None)
+                added_computers.append(computer)
+        except ValueError as error:
+            for computer in added_computers:
+                room.players.pop(computer.name, None)
+            await self._send(room.connections[player.name], error_message(str(error)))
+            return
+
+        if room.finished:
+            room.game = None
+
+        for computer in added_computers:
+            logging.info("%s (computer) joined room %s", computer.name, room.name)
+            await self._broadcast_room(room, info_message(f"{computer.name} joined {room.name}."))
+        await self._broadcast_room_state(room)
+
+    async def _remove_computer(self, room: Room, player: Player, message: dict[str, Any]) -> None:
+        name = message.get('name')
+        try:
+            computer = room.remove_computer(str(name) if name is not None else None)
+        except ValueError as error:
+            await self._send(room.connections[player.name], error_message(str(error)))
+            return
+
+        if room.finished:
+            room.game = None
+
+        logging.info("%s (computer) left room %s", computer.name, room.name)
+        await self._broadcast_room(room, info_message(f"{computer.name} left {room.name}."))
+        await self._broadcast_room_state(room)
+
     async def _start_game(self, room: Room) -> None:
         if room.started:
             await self._broadcast_room(room, error_message("Game has already started."))
@@ -153,10 +249,11 @@ class UnoServer:
             await self._broadcast_room(room, error_message("At least two players are required."))
             return
 
-        room.game = Game(list(room.players.values()), room.rules.copy())
+        room.game = Game(list(room.players.values()), self.rules.copy())
         await self._broadcast_room(room, info_message("Game started."))
         await self._broadcast_room(room, info_message("Use /chat <message> to chat during the game."))
         await self._broadcast_room_state(room)
+        await self._run_computer_turns(room)
 
     async def _chat(self, room: Room, player: Player, message: dict[str, Any]) -> None:
         text = str(message.get('message') or '').strip()
@@ -187,6 +284,7 @@ class UnoServer:
                     return
                 selected_color = CardColor[color_name]
             event = game.play(card, player)
+            stacked_cards = event.payload.get('stacked_cards') if event.type == GameEventType.AWAIT_COLOR_INPUT else None
             if event.type == GameEventType.AWAIT_COLOR_INPUT:
                 game.stack[0] = Card(None, selected_color)
                 event = GameEvent(
@@ -198,7 +296,16 @@ class UnoServer:
                 'player': player.name,
                 'card': card_to_dict(card),
             })
+            if stacked_cards and game.get_winner() is None:
+                await self._broadcast_room(room, {
+                    'type': 'event',
+                    'event': event_to_dict(GameEvent(
+                        GameEventType.STACKING_ACTIVE,
+                        {'stacked_cards': stacked_cards},
+                    )),
+                })
             await self._finish_turn(room, event)
+            await self._run_computer_turns(room)
         except KeyError:
             await self._send(room.connections[player.name], error_message("Invalid card or color."))
         except (CardNotPlayableError, CardNotInPossessionError) as error:
@@ -211,9 +318,18 @@ class UnoServer:
         if game.turn != player:
             await self._send(room.connections[player.name], error_message("It is not your turn."))
             return
-        game.deal_card(player)
-        await self._broadcast_room(room, info_message(f"{player.name} drew a card."))
+        try:
+            drawn_cards = game.draw_card(player)
+        except DrawNotAllowedError as error:
+            await self._send(room.connections[player.name], error_message(str(error)))
+            return
+        count = len(drawn_cards)
+        if count == 1:
+            await self._broadcast_room(room, info_message(f"{player.name} drew a card."))
+        else:
+            await self._broadcast_room(room, info_message(f"{player.name} drew {count} cards."))
         await self._broadcast_room_state(room)
+        await self._run_computer_turns(room)
 
     async def _pass_turn(self, room: Room, player: Player) -> None:
         game = await self._active_game(room, player)
@@ -222,9 +338,95 @@ class UnoServer:
         if game.turn != player:
             await self._send(room.connections[player.name], error_message("It is not your turn."))
             return
-        game.set_next_turn()
+        try:
+            game.pass_turn(player)
+        except TurnPassNotAllowedError as error:
+            await self._send(room.connections[player.name], error_message(str(error)))
+            return
         await self._broadcast_room(room, info_message(f"{player.name} passed."))
         await self._broadcast_room_state(room)
+        await self._run_computer_turns(room)
+
+    async def _run_computer_turns(self, room: Room) -> None:
+        if room.computer_turn_in_progress:
+            return
+        room.computer_turn_in_progress = True
+        try:
+            while (
+                room.game is not None
+                and room.game.active
+                and room.game.turn.is_computer
+                and any(not p.is_computer for p in room.game.players)
+            ):
+                if self.computer_turn_delay > 0:
+                    await asyncio.sleep(self.computer_turn_delay)
+                if (
+                    room.game is None
+                    or not room.game.active
+                    or not room.game.turn.is_computer
+                    or not any(not p.is_computer for p in room.game.players)
+                ):
+                    break
+                await self._execute_computer_turn(room, room.game.turn)
+        finally:
+            room.computer_turn_in_progress = False
+
+    async def _execute_computer_turn(self, room: Room, computer: Player) -> None:
+        game = room.game
+        if game is None or not game.active or game.turn != computer:
+            return
+
+        if game.pending_draw > 0:
+            playable = Turn(game).playable_cards
+            if not playable:
+                drawn_cards = game.draw_card(computer)
+                count = len(drawn_cards)
+                if count == 1:
+                    await self._broadcast_room(room, info_message(f"{computer.name} drew a card."))
+                else:
+                    await self._broadcast_room(room, info_message(f"{computer.name} drew {count} cards."))
+                await self._broadcast_room_state(room)
+                return
+            card = random.choice(playable)
+        else:
+            playable = Turn(game).playable_cards
+            if not playable:
+                if game.rules['draw_until_playable']:
+                    while not Turn(game).playable_cards:
+                        game.draw_card(computer)
+                        await self._broadcast_room(room, info_message(f"{computer.name} drew a card."))
+                        await self._broadcast_room_state(room)
+                    card = random.choice(Turn(game).playable_cards)
+                else:
+                    game.draw_card(computer)
+                    await self._broadcast_room(room, info_message(f"{computer.name} drew a card."))
+                    await self._broadcast_room_state(room)
+                    if game.turn != computer or not Turn(game).playable_cards:
+                        return
+                    card = random.choice(Turn(game).playable_cards)
+            else:
+                card = random.choice(playable)
+
+        event = game.play(card, computer)
+        stacked_cards = (
+            event.payload.pop('stacked_cards', None)
+            if event.type == GameEventType.COLOR_CHANGED
+            else None
+        )
+        await self._broadcast_room(room, {
+            'type': 'play',
+            'player': computer.name,
+            'card': card_to_dict(card),
+        })
+        if stacked_cards and game.get_winner() is None:
+            await self._broadcast_room(room, {
+                'type': 'event',
+                'event': event_to_dict(GameEvent(
+                    GameEventType.STACKING_ACTIVE,
+                    {'stacked_cards': stacked_cards},
+                )),
+            })
+        await self._finish_turn(room, event)
 
     async def _finish_turn(self, room: Room, event: Any) -> None:
         if room.game is None:
@@ -248,7 +450,7 @@ class UnoServer:
 
     async def _broadcast_room_state(self, room: Room) -> None:
         if room.game is None:
-            await self._broadcast_room(room, lobby_view(room.name, list(room.players.values()), room.rules))
+            await self._broadcast_room(room, lobby_view(room.name, list(room.players.values()), self.rules.copy()))
             return
         for player_name, websocket in list(room.connections.items()):
             player = room.players[player_name]
@@ -262,17 +464,30 @@ class UnoServer:
             if player not in room.game.players:
                 continue
             removed_index = room.game.players.index(player)
+            was_current_turn = removed_index == room.game.turn_index
             room.game.players.remove(player)
             if room.game.players:
                 if removed_index < room.game.turn_index:
                     room.game.turn_index -= 1
                 room.game.turn_index %= len(room.game.players)
+                if was_current_turn:
+                    room.game.has_drawn_this_turn = False
+                    room.game.pending_draw = 0
+                    room.game.pending_draw_card_type = None
             else:
                 room.game.turn_index = 0
+                room.game.has_drawn_this_turn = False
+                room.game.pending_draw = 0
+                room.game.pending_draw_card_type = None
 
         if room.game.active and len(room.game.players) < 2:
             room.game.end()
             await self._broadcast_room(room, info_message("Game ended because fewer than two players remain."))
+        elif room.game.active and not any(not p.is_computer for p in room.game.players):
+            room.game.end()
+            await self._broadcast_room(room, info_message("Game ended because no human players remain."))
+        elif room.game.active and room.game.turn.is_computer:
+            await self._run_computer_turns(room)
 
     async def _announce_player_left(self, room: Room, player: Player) -> None:
         if player.name in room.announced_departures:
@@ -310,21 +525,23 @@ def main() -> None:
     argparser = argparse.ArgumentParser()
     argparser.add_argument('--host', default='127.0.0.1')
     argparser.add_argument('--port', type=int, default=8765)
-    argparser.add_argument('--starting-cards', type=int, default=DEFAULT_RULES['starting_cards'])
-    argparser.add_argument('--disable-card-stacking', action='store_true')
+    argparser.add_argument(
+        '--rules',
+        default=None,
+        help='Custom game rules as a JSON string or path to a JSON file.',
+    )
     arguments = argparser.parse_args()
-    if arguments.starting_cards <= 1:
-        raise SystemExit("Starting cards can't be lower than 2.")
+    try:
+        rules = load_rules(arguments.rules)
+    except InvalidRulesError as error:
+        raise SystemExit(str(error)) from error
 
     logging.basicConfig(level=logging.INFO, format='%(levelname)s: %(message)s')
     try:
         asyncio.run(serve(
             arguments.host,
             arguments.port,
-            {
-                'starting_cards': arguments.starting_cards,
-                'card_stacking': not arguments.disable_card_stacking,
-            },
+            rules,
         ))
     except KeyboardInterrupt:
         logging.info("stackslib server stopped.")

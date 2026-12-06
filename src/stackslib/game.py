@@ -3,8 +3,10 @@ import random
 
 from stackslib.enums import *
 from stackslib.exceptions import *
+from stackslib.rules import DEFAULT_RULES, normalize_rules
 
 from typing import Any, Generator, Optional
+
 
 class GameEvent:
     def __init__(self, type_: GameEventType, payload: dict[str, Any]):
@@ -86,10 +88,13 @@ class Deck:
 
 
 class Player:
-    def __init__(self, name: str = ''):
+    def __init__(self, name: str = '', is_computer: Optional[bool] = None):
         self.hand: list[Card] = []
         self.name: str = name
-        self.is_computer: bool = 'computer' in self.name.lower() if self.name is not None else False
+        if is_computer is None:
+            self.is_computer: bool = 'computer' in self.name.lower() if self.name is not None else False
+        else:
+            self.is_computer: bool = is_computer
 
     def format_hand_contents(self) -> str:
         return ', '.join([card.__str__() for card in self.hand])
@@ -99,13 +104,16 @@ class Player:
 
 
 class Table:
-    def __init__(self, players: list[Player], rules: dict[str, Any]):
-        self.rules: dict[str, Any] = rules
+    def __init__(self, players: list[Player], rules: Optional[dict[str, Any]] = None):
+        self.rules: dict[str, Any] = normalize_rules(rules)
         self.players: list[Player] = players
         self.deck: Deck = Deck()
         self.stack: list[Card] = self.deck.draw()
         self.turn_index: int = 0
         self.direction: int = 1
+        self.pending_draw: int = 0
+        self.pending_draw_card_type: Optional[CardType] = None
+        self.has_drawn_this_turn: bool = False
         for player in players:
             player.hand = self.deck.draw(self.rules['starting_cards'])
 
@@ -117,6 +125,14 @@ class Table:
     def turn(self) -> Player:
         return self.players[self.turn_index]
 
+    def is_card_playable(self, card: Card) -> bool:
+        """
+        Checks whether a card can currently be played considering active draw queues.
+        """
+        if self.pending_draw > 0:
+            return card.card_type == self.pending_draw_card_type
+        return card.playable(self.last_played_card)
+
     def play(self, card: Card, player: Player, stacking_active: bool = False) -> GameEvent:
         """
         Puts the selected card on top of the stack.
@@ -127,48 +143,119 @@ class Table:
         """
         event: GameEvent = GameEvent(GameEventType.NO_EVENT, {})
 
-        if card.playable(self.last_played_card):
-            if card not in player.hand:
-                raise CardNotInPossessionError(f"The player {player.name} does not have {card} card.")
-            self.stack.insert(0, card)
-            player.hand.remove(card)
+        if not stacking_active and not self.is_card_playable(card):
+            raise CardNotPlayableError(f"The player {player.name} cannot play with {card}.")
+        if card not in player.hand:
+            raise CardNotInPossessionError(f"The player {player.name} does not have {card} card.")
+
+        self.stack.insert(0, card)
+        player.hand.remove(card)
+
+        draw_amount = 0
+        if card.card_type == CardType.CARD_PLUS_2:
+            draw_amount = 2
+        elif card.card_type == CardType.CARD_PLUS_4:
+            draw_amount = 4
+
+        if draw_amount > 0:
+            if self.rules['draw_card_queuing']:
+                self.pending_draw += draw_amount
+                self.pending_draw_card_type = card.card_type
+            else:
+                self.deal_card(self.next_turn, draw_amount)
+
+        stacked_cards: list[Card] = []
+        if not stacking_active:
+            if card.card_type in (CardType.CARD_PLUS_2, CardType.CARD_PLUS_4):
+                should_stack = self.rules['draw_card_stacking']
+            elif not card.is_wild:
+                should_stack = self.rules['card_stacking']
+            else:
+                should_stack = False
+
+            if should_stack:
+                matching_cards = [
+                    hand_card for hand_card in list(player.hand)
+                    if hand_card.card_type == card.card_type
+                ]
+                for matching_card in matching_cards:
+                    self.play(matching_card, player, stacking_active=True)
+                    stacked_cards.append(matching_card)
 
             if card.is_wild:
-                if self.turn.is_computer:
+                if player.is_computer:
                     new_color: CardColor = Turn(self).most_reasonable_color
-                    event = GameEvent(GameEventType.COLOR_CHANGED, {'player': self.turn, 'new_color': new_color})
+                    self.stack[0] = Card(None, new_color)
+                    payload: dict[str, Any] = {'player': player, 'new_color': new_color}
+                    if stacked_cards:
+                        payload['stacked_cards'] = stacked_cards
+                    event = GameEvent(GameEventType.COLOR_CHANGED, payload)
                 else:
-                    event = GameEvent(GameEventType.AWAIT_COLOR_INPUT, {'player': self.turn}) # Is the payload needed here?
-                if card.card_type == CardType.CARD_PLUS_4:
-                    next_player: Player = self.players[(self.turn_index + self.direction) % len(self.players)]
-                    new_cards: list[Card] = self.deck.draw(4)
-                    next_player.hand.extend(new_cards)
+                    payload = {'player': player}
+                    if stacked_cards:
+                        payload['stacked_cards'] = stacked_cards
+                    event = GameEvent(GameEventType.AWAIT_COLOR_INPUT, payload)
                 logging.debug(f"Card on stack: {self.stack[0]}")
-            else:
-                if card.card_type == CardType.CARD_PLUS_2:  # TODO: Queue +2 and +4 stacking
-                    next_player = self.players[(self.turn_index + self.direction) % len(self.players)]
-                    new_cards = self.deck.draw(2)
-                    next_player.hand.extend(new_cards)
-                if self.rules.get('card_stacking') and not stacking_active:
-                    stacked_cards: list[Card] = []
-                    for playable_card in Turn(self).playable_cards:
-                        if not playable_card.is_wild and playable_card.card_type == self.last_played_card.card_type:
-                            self.play(playable_card, player, stacking_active=True)
-                            stacked_cards.append(playable_card)
-                            # TODO: +2 and/or +4 stacking
-                    event = GameEvent(GameEventType.STACKING_ACTIVE, {'stacked_cards': stacked_cards})
-            if not stacking_active:
-                if card.card_type == CardType.CARD_SKIP:
-                    self.skip_next_player()
-                elif card.card_type == CardType.CARD_REVERSE:
-                    if len(self.players) > 2:
-                        self.reverse_queue()
-                        self.set_next_turn()
-                else:
+            elif stacked_cards:
+                event = GameEvent(GameEventType.STACKING_ACTIVE, {'stacked_cards': stacked_cards})
+
+            self.has_drawn_this_turn = False
+            if card.card_type == CardType.CARD_SKIP:
+                self.skip_next_player()
+            elif card.card_type == CardType.CARD_REVERSE:
+                if len(self.players) > 2:
+                    self.reverse_queue()
                     self.set_next_turn()
-        else:
-            raise CardNotPlayableError(f"The player {player.name} cannot play with {card}.")
+            else:
+                self.set_next_turn()
+
         return event
+
+    def draw_card(self, player: Player) -> list[Card]:
+        """
+        Draws card(s) for the current player according to the active game rules.
+        """
+        if player != self.turn:
+            raise DrawNotAllowedError("It is not your turn.")
+
+        if self.pending_draw > 0:
+            amount = self.pending_draw
+            drawn_cards = self.deck.draw(amount)
+            player.hand.extend(drawn_cards)
+            self.pending_draw = 0
+            self.pending_draw_card_type = None
+            self.set_next_turn()
+            return drawn_cards
+
+        if self.rules['draw_until_playable']:
+            if any(self.is_card_playable(card) for card in player.hand):
+                raise DrawNotAllowedError("You already have a playable card.")
+            drawn_cards = self.deck.draw(1)
+            player.hand.extend(drawn_cards)
+            self.has_drawn_this_turn = True
+            return drawn_cards
+
+        if self.has_drawn_this_turn:
+            raise DrawNotAllowedError("You can only draw one card per turn.")
+
+        drawn_cards = self.deck.draw(1)
+        player.hand.extend(drawn_cards)
+        self.has_drawn_this_turn = True
+        if not any(self.is_card_playable(card) for card in player.hand):
+            self.set_next_turn()
+        return drawn_cards
+
+    def pass_turn(self, player: Player) -> None:
+        """
+        Passes the current player's turn if allowed by the active rules.
+        """
+        if player != self.turn:
+            raise TurnPassNotAllowedError("It is not your turn.")
+        if self.pending_draw > 0:
+            raise TurnPassNotAllowedError(f"You must play a draw card or draw {self.pending_draw} cards.")
+        if not self.rules['allow_pass']:
+            raise TurnPassNotAllowedError("Passing turns is disabled by the game rules.")
+        self.set_next_turn()
 
     def deal_card(self, player: Player, amount: int = 1):
         """
@@ -183,6 +270,7 @@ class Table:
 
     def set_next_turn(self):
         self.turn_index = (self.turn_index + self.direction) % len(self.players)
+        self.has_drawn_this_turn = False
 
     def reverse_queue(self):
         self.direction *= -1
@@ -191,8 +279,9 @@ class Table:
         self.turn_index = (self.turn_index + self.direction) % len(self.players)
         self.set_next_turn()
 
+
 class Game(Table):
-    def __init__(self, players: list[Player], rules: dict[str, Any]):
+    def __init__(self, players: list[Player], rules: Optional[dict[str, Any]] = None):
         super().__init__(players, rules)
         self.active: bool = True
         self.winner: Player | None = None
@@ -235,20 +324,34 @@ class Turn:
 
     @property
     def playable_cards(self) -> list[Card]:
-        playable_cards: list[Card] = []
-        for card in self.hand:
-            if card.playable(self.last_card):
-                playable_cards.append(card)
-        return playable_cards
+        return [card for card in self.hand if self.table.is_card_playable(card)]
 
     @property
     def most_reasonable_color(self) -> CardColor:
-        card_colors: list[Optional[CardColor]] = [card.color for card in self.playable_cards]
-        if not card_colors or set(card_colors) == {None}:
+        card_colors: list[CardColor] = [card.color for card in self.playable_cards if card.color is not None]
+        if not card_colors:
+            card_colors = [card.color for card in self.hand if card.color is not None]
+        if not card_colors:
             return random.choice([*CardColor])
         return max(set(card_colors), key=card_colors.count)
 
-    def get_result(self) -> Card:
-        while not self.playable_cards:
-            self.table.deal_card(self.table.turn)
-        return random.choice(self.playable_cards)
+    def get_result(self) -> Optional[Card]:
+        if self.table.pending_draw > 0:
+            if self.playable_cards:
+                return random.choice(self.playable_cards)
+            self.table.draw_card(self.table.turn)
+            return None
+
+        if self.playable_cards:
+            return random.choice(self.playable_cards)
+
+        if self.table.rules['draw_until_playable']:
+            while not self.playable_cards:
+                self.table.draw_card(self.table.turn)
+            return random.choice(self.playable_cards)
+
+        current_player = self.table.turn
+        self.table.draw_card(current_player)
+        if self.table.turn == current_player and self.playable_cards:
+            return random.choice(self.playable_cards)
+        return None
