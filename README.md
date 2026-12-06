@@ -30,7 +30,11 @@ You can pass `--rules` either as an inline JSON object or as a path to a JSON fi
 stackslib-server --rules ./rules.json
 ```
 
-Rules configured with `--rules` apply globally across all rooms on the server.
+Rules passed via `--rules` configure the **default rules** for newly created rooms. Each room maintains its own independent ruleset and can customize them without affecting other rooms:
+
+- Set custom rules when creating a room: `{"action": "join", "room": "custom", "name": "alice", "rules": {"starting_cards": 5, "allow_pass": false}}`
+- Update a room's rules in the lobby: `{"action": "set_rules", "rules": {"draw_card_queuing": true}}` (accepts a JSON object or JSON object string)
+- Reset a room's rules back to the server defaults: `{"action": "reset_rules"}`
 
 ### Computer players in multiplayer
 
@@ -41,7 +45,7 @@ Any number of computer players can be added to a room in the lobby using WebSock
 - Add a named computer: `{"action": "add_computer", "name": "bot_anna"}`
 - Remove the last computer (or a specific one): `{"action": "remove_computer"}` / `{"action": "remove_computer", "name": "computer1"}`
 
-Computer players automatically take their turns during the game according to all active server rules.
+Computer players automatically take their turns during the game according to all active room rules.
 
 ### Custom rules
 

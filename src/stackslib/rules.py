@@ -24,11 +24,14 @@ RULE_TYPES: dict[str, type] = {
 }
 
 
-def normalize_rules(rules: dict[str, Any] | None = None) -> dict[str, Any]:
+def normalize_rules(
+    rules: dict[str, Any] | None = None,
+    base: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     """
-    Validates and merges custom rules with DEFAULT_RULES.
+    Validates and merges custom rules on top of base rules (defaults to DEFAULT_RULES).
     """
-    normalized = DEFAULT_RULES.copy()
+    normalized = DEFAULT_RULES.copy() if base is None else normalize_rules(base)
     if rules is None:
         return normalized
     if not isinstance(rules, dict):
@@ -52,7 +55,30 @@ def normalize_rules(rules: dict[str, Any] | None = None) -> dict[str, Any]:
     return normalized
 
 
-def _load_rules_from_file(path: Path) -> dict[str, Any]:
+def parse_rules_input(
+    raw_rules: dict[str, Any] | str,
+    base: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """
+    Parses and validates rules provided as a dict or JSON object string (without filesystem access).
+    """
+    if isinstance(raw_rules, dict):
+        return normalize_rules(raw_rules, base=base)
+    if isinstance(raw_rules, str):
+        raw = raw_rules.strip()
+        if not raw:
+            raise InvalidRulesError("Rules input cannot be empty.")
+        try:
+            data = json.loads(raw)
+        except json.JSONDecodeError as error:
+            raise InvalidRulesError(f"Invalid rules JSON: {error}") from error
+        if not isinstance(data, dict):
+            raise InvalidRulesError("Rules JSON must be an object.")
+        return normalize_rules(data, base=base)
+    raise InvalidRulesError("Rules must be a dictionary or JSON object string.")
+
+
+def _load_rules_from_file(path: Path, base: dict[str, Any] | None = None) -> dict[str, Any]:
     try:
         content = path.read_text(encoding='utf-8')
     except OSError as error:
@@ -63,17 +89,20 @@ def _load_rules_from_file(path: Path) -> dict[str, Any]:
         raise InvalidRulesError(f"Invalid JSON in rules file '{path}': {error}") from error
     if not isinstance(data, dict):
         raise InvalidRulesError("Rules JSON must be an object.")
-    return normalize_rules(data)
+    return normalize_rules(data, base=base)
 
 
-def load_rules(source: str | Path | None) -> dict[str, Any]:
+def load_rules(
+    source: str | Path | None,
+    base: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     """
     Loads and validates rules from a JSON string or a path to a JSON file.
     """
     if source is None:
-        return normalize_rules(None)
+        return normalize_rules(None, base=base)
     if isinstance(source, Path):
-        return _load_rules_from_file(source)
+        return _load_rules_from_file(source, base=base)
     if not isinstance(source, str):
         raise InvalidRulesError("Rules source must be a JSON string or file path.")
 
@@ -89,7 +118,7 @@ def load_rules(source: str | Path | None) -> dict[str, Any]:
         is_file = False
 
     if is_file:
-        return _load_rules_from_file(path)
+        return _load_rules_from_file(path, base=base)
 
     try:
         data = json.loads(raw)
@@ -100,4 +129,4 @@ def load_rules(source: str | Path | None) -> dict[str, Any]:
 
     if not isinstance(data, dict):
         raise InvalidRulesError("Rules JSON must be an object.")
-    return normalize_rules(data)
+    return normalize_rules(data, base=base)

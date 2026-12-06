@@ -24,7 +24,7 @@ from stackslib.protocol import (
     lobby_view,
     state_message,
 )
-from stackslib.rules import DEFAULT_RULES, load_rules, normalize_rules
+from stackslib.rules import DEFAULT_RULES, load_rules, normalize_rules, parse_rules_input
 
 
 @dataclass
@@ -107,6 +107,18 @@ class Room:
         last_name = computer_names[-1]
         return self.players.pop(last_name)
 
+    def set_rules(self, rules: dict[str, Any] | str) -> dict[str, Any]:
+        if self.started:
+            raise ValueError("This game has already started.")
+        self.rules = parse_rules_input(rules, base=self.rules)
+        return self.rules
+
+    def reset_rules(self, default_rules: dict[str, Any]) -> dict[str, Any]:
+        if self.started:
+            raise ValueError("This game has already started.")
+        self.rules = normalize_rules(default_rules)
+        return self.rules
+
     def remove_connection(self, websocket: Any) -> list[Player]:
         disconnected = [
             name for name, connection in self.connections.items()
@@ -124,8 +136,12 @@ class Room:
 class UnoServer:
     def __init__(self, rules: dict[str, Any] | None = None, computer_turn_delay: float = 0.0) -> None:
         self.rooms: dict[str, Room] = {}
-        self.rules = normalize_rules(rules)
+        self.default_rules = normalize_rules(rules)
         self.computer_turn_delay = computer_turn_delay
+
+    @property
+    def rules(self) -> dict[str, Any]:
+        return self.default_rules
 
     async def handler(self, websocket: Any) -> None:
         room: Room | None = None
@@ -142,7 +158,18 @@ class UnoServer:
                 await self._send(websocket, error_message("Player name is required."))
                 return
 
-            room = self.rooms.setdefault(room_name, Room(room_name, self.rules.copy()))
+            existing_room = self.rooms.get(room_name)
+            if existing_room is None:
+                raw_rules = join_message.get('rules')
+                if raw_rules is not None:
+                    room_rules = parse_rules_input(raw_rules, base=self.default_rules)
+                else:
+                    room_rules = self.default_rules.copy()
+                room = Room(room_name, room_rules)
+                self.rooms[room_name] = room
+            else:
+                room = existing_room
+
             player = room.add_player(player_name, websocket)
             logging.info("%s joined room %s", player.name, room.name)
             await self._broadcast_room(room, info_message(f"{player.name} joined {room.name}."))
@@ -176,6 +203,10 @@ class UnoServer:
         action = message.get('action')
         if action == 'start':
             await self._start_game(room)
+        elif action == 'set_rules':
+            await self._set_rules(room, player, message)
+        elif action == 'reset_rules':
+            await self._reset_rules(room, player)
         elif action == 'add_computer':
             await self._add_computer(room, player, message)
         elif action == 'remove_computer':
@@ -193,6 +224,38 @@ class UnoServer:
             await room.connections[player.name].close()
         else:
             await self._send(room.connections[player.name], error_message(f"Unknown action: {action}"))
+
+    async def _set_rules(self, room: Room, player: Player, message: dict[str, Any]) -> None:
+        raw_rules = message.get('rules')
+        if raw_rules is None:
+            await self._send(room.connections[player.name], error_message("Rules are required."))
+            return
+        try:
+            room.set_rules(raw_rules)
+        except ValueError as error:
+            await self._send(room.connections[player.name], error_message(str(error)))
+            return
+
+        if room.finished:
+            room.game = None
+
+        logging.info("%s updated rules in room %s", player.name, room.name)
+        await self._broadcast_room(room, info_message(f"{player.name} updated the room rules."))
+        await self._broadcast_room_state(room)
+
+    async def _reset_rules(self, room: Room, player: Player) -> None:
+        try:
+            room.reset_rules(self.default_rules)
+        except ValueError as error:
+            await self._send(room.connections[player.name], error_message(str(error)))
+            return
+
+        if room.finished:
+            room.game = None
+
+        logging.info("%s reset rules in room %s", player.name, room.name)
+        await self._broadcast_room(room, info_message(f"{player.name} reset the room rules to server defaults."))
+        await self._broadcast_room_state(room)
 
     async def _add_computer(self, room: Room, player: Player, message: dict[str, Any]) -> None:
         count = message.get('count', 1)
@@ -249,7 +312,7 @@ class UnoServer:
             await self._broadcast_room(room, error_message("At least two players are required."))
             return
 
-        room.game = Game(list(room.players.values()), self.rules.copy())
+        room.game = Game(list(room.players.values()), room.rules.copy())
         await self._broadcast_room(room, info_message("Game started."))
         await self._broadcast_room(room, info_message("Use /chat <message> to chat during the game."))
         await self._broadcast_room_state(room)
@@ -450,7 +513,7 @@ class UnoServer:
 
     async def _broadcast_room_state(self, room: Room) -> None:
         if room.game is None:
-            await self._broadcast_room(room, lobby_view(room.name, list(room.players.values()), self.rules.copy()))
+            await self._broadcast_room(room, lobby_view(room.name, list(room.players.values()), room.rules.copy()))
             return
         for player_name, websocket in list(room.connections.items()):
             player = room.players[player_name]
@@ -528,7 +591,7 @@ def main() -> None:
     argparser.add_argument(
         '--rules',
         default=None,
-        help='Custom game rules as a JSON string or path to a JSON file.',
+        help='Default game rules for new rooms as a JSON string or path to a JSON file.',
     )
     arguments = argparser.parse_args()
     try:

@@ -786,9 +786,9 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(alice_socket.messages[0], expected)
         self.assertEqual(bob_socket.messages[0], expected)
 
-    def test_server_rules_are_independent_of_room(self):
-        custom_rules = {'starting_cards': 4, 'allow_pass': False, 'draw_card_queuing': True}
-        server = UnoServer(custom_rules)
+    def test_room_rules_override_server_defaults_independently(self):
+        default_rules = {'starting_cards': 4, 'allow_pass': False, 'draw_card_queuing': True}
+        server = UnoServer(default_rules)
 
         ws1 = ServerRecordingWebSocket([
             json.dumps({'action': 'join', 'room': 'room-a', 'name': 'alice', 'rules': {'allow_pass': True}}),
@@ -805,9 +805,10 @@ class ServerTest(unittest.TestCase):
 
         lobby_a = [msg for msg in ws1.messages if msg.get('type') == 'lobby'][0]
         lobby_b = [msg for msg in ws2.messages if msg.get('type') == 'lobby'][0]
-        self.assertEqual(lobby_a['rules'], server.rules)
-        self.assertEqual(lobby_b['rules'], server.rules)
-        self.assertFalse(lobby_a['rules']['allow_pass'])
+        self.assertTrue(lobby_a['rules']['allow_pass'])
+        self.assertEqual(lobby_a['rules']['starting_cards'], 4)
+        self.assertEqual(lobby_b['rules'], server.default_rules)
+        self.assertFalse(lobby_b['rules']['allow_pass'])
 
     def test_server_pass_rejected_when_allow_pass_disabled(self):
         rules = {'starting_cards': 3, 'allow_pass': False}
