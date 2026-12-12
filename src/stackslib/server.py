@@ -394,6 +394,14 @@ class UnoServer:
         await self._broadcast_room_state(room)
         await self._run_computer_turns(room)
 
+    @staticmethod
+    def _format_skip_accepted_message(game: Game, player: Player, skipped_count: int) -> str:
+        if game.rules['skip_multiple_turns'] and skipped_count > 1:
+            return f"{player.name} was skipped for {skipped_count} turns."
+        if game.rules['skip_multiple_players'] and skipped_count > 1:
+            return f"{skipped_count} turns were skipped starting with {player.name}."
+        return f"{player.name} was skipped."
+
     async def _pass_turn(self, room: Room, player: Player) -> None:
         game = await self._active_game(room, player)
         if game is None:
@@ -401,12 +409,19 @@ class UnoServer:
         if game.turn != player:
             await self._send(room.connections[player.name], error_message("It is not your turn."))
             return
+        pending_skips = game.pending_skips
         try:
             game.pass_turn(player)
         except TurnPassNotAllowedError as error:
             await self._send(room.connections[player.name], error_message(str(error)))
             return
-        await self._broadcast_room(room, info_message(f"{player.name} passed."))
+        if pending_skips > 0:
+            await self._broadcast_room(
+                room,
+                info_message(self._format_skip_accepted_message(game, player, pending_skips)),
+            )
+        else:
+            await self._broadcast_room(room, info_message(f"{player.name} passed."))
         await self._broadcast_room_state(room)
         await self._run_computer_turns(room)
 
@@ -439,9 +454,25 @@ class UnoServer:
         if game is None or not game.active or game.turn != computer:
             return
 
-        if game.pending_draw > 0:
+        card: Card | None = None
+        if game.pending_skips > 0:
             playable = Turn(game).playable_cards
-            if not playable:
+            if playable:
+                card = random.choice(playable)
+            else:
+                skipped_count = game.pending_skips
+                game.pass_turn(computer)
+                await self._broadcast_room(
+                    room,
+                    info_message(self._format_skip_accepted_message(game, computer, skipped_count)),
+                )
+                await self._broadcast_room_state(room)
+                return
+        elif game.pending_draw > 0:
+            playable = Turn(game).playable_cards
+            if playable:
+                card = random.choice(playable)
+            else:
                 drawn_cards = game.draw_card(computer)
                 count = len(drawn_cards)
                 if count == 1:
@@ -449,9 +480,10 @@ class UnoServer:
                 else:
                     await self._broadcast_room(room, info_message(f"{computer.name} drew {count} cards."))
                 await self._broadcast_room_state(room)
-                return
-            card = random.choice(playable)
-        else:
+                if game.turn != computer:
+                    return
+
+        if card is None:
             playable = Turn(game).playable_cards
             if not playable:
                 if game.rules['draw_until_playable']:
@@ -529,6 +561,7 @@ class UnoServer:
             removed_index = room.game.players.index(player)
             was_current_turn = removed_index == room.game.turn_index
             room.game.players.remove(player)
+            room.game.skipped_turns.pop(player, None)
             if room.game.players:
                 if removed_index < room.game.turn_index:
                     room.game.turn_index -= 1
@@ -537,11 +570,14 @@ class UnoServer:
                     room.game.has_drawn_this_turn = False
                     room.game.pending_draw = 0
                     room.game.pending_draw_card_type = None
+                    room.game.pending_skips = 0
+                    room.game._consume_skipped_turns()
             else:
                 room.game.turn_index = 0
                 room.game.has_drawn_this_turn = False
                 room.game.pending_draw = 0
                 room.game.pending_draw_card_type = None
+                room.game.pending_skips = 0
 
         if room.game.active and len(room.game.players) < 2:
             room.game.end()

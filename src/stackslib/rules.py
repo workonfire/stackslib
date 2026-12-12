@@ -12,6 +12,10 @@ DEFAULT_RULES: dict[str, Any] = {
     'draw_card_queuing': False,
     'draw_until_playable': True,
     'allow_pass': True,
+    'keep_turn_after_draw_penalty': False,
+    'skip_card_queuing': False,
+    'skip_multiple_turns': False,
+    'skip_multiple_players': False,
 }
 
 RULE_TYPES: dict[str, type] = {
@@ -21,6 +25,10 @@ RULE_TYPES: dict[str, type] = {
     'draw_card_queuing': bool,
     'draw_until_playable': bool,
     'allow_pass': bool,
+    'keep_turn_after_draw_penalty': bool,
+    'skip_card_queuing': bool,
+    'skip_multiple_turns': bool,
+    'skip_multiple_players': bool,
 }
 
 
@@ -51,6 +59,11 @@ def normalize_rules(
 
     if normalized['starting_cards'] < 2:
         raise InvalidRulesError("Starting cards can't be lower than 2.")
+
+    if normalized['skip_multiple_turns'] and normalized['skip_multiple_players']:
+        raise InvalidRulesError(
+            "Rules 'skip_multiple_turns' and 'skip_multiple_players' cannot both be enabled."
+        )
 
     return normalized
 

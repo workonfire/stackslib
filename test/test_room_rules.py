@@ -249,6 +249,51 @@ class PerRoomRulesTest(unittest.TestCase):
         self.assertEqual(r_c.messages[0], {'type': 'info', 'message': 'charlie passed.'})
         self.assertNotEqual(room_relaxed.game.turn, p_c)
 
+    def test_set_rules_rejects_conflicting_skip_rules(self):
+        server = UnoServer({'starting_cards': 4})
+        room = Room("room-a", server.default_rules.copy())
+        alice_socket = RecordingWebSocket()
+        alice = room.add_player("alice", alice_socket)
+
+        # Reject enabling both skip rules at once
+        asyncio.run(server._handle_message(
+            room,
+            alice,
+            '{"action": "set_rules", "rules": {"skip_multiple_turns": true, "skip_multiple_players": true}}',
+        ))
+        self.assertEqual(alice_socket.messages[-1]['type'], 'error')
+        self.assertFalse(room.rules['skip_multiple_turns'])
+        self.assertFalse(room.rules['skip_multiple_players'])
+
+        # Enable skip_multiple_turns first, then reject partial update enabling skip_multiple_players
+        alice_socket.messages.clear()
+        asyncio.run(server._handle_message(
+            room,
+            alice,
+            '{"action": "set_rules", "rules": {"skip_multiple_turns": true}}',
+        ))
+        self.assertTrue(room.rules['skip_multiple_turns'])
+
+        alice_socket.messages.clear()
+        asyncio.run(server._handle_message(
+            room,
+            alice,
+            '{"action": "set_rules", "rules": {"skip_multiple_players": true}}',
+        ))
+        self.assertEqual(alice_socket.messages[-1]['type'], 'error')
+        self.assertTrue(room.rules['skip_multiple_turns'])
+        self.assertFalse(room.rules['skip_multiple_players'])
+
+        # Switching by explicitly disabling the first succeeds
+        alice_socket.messages.clear()
+        asyncio.run(server._handle_message(
+            room,
+            alice,
+            '{"action": "set_rules", "rules": {"skip_multiple_turns": false, "skip_multiple_players": true}}',
+        ))
+        self.assertFalse(room.rules['skip_multiple_turns'])
+        self.assertTrue(room.rules['skip_multiple_players'])
+
 
 if __name__ == '__main__':
     unittest.main()

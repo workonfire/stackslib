@@ -57,6 +57,10 @@ Computer players automatically take their turns during the game according to all
 | `draw_card_queuing` | `bool` | `false` | Queue `+2` onto `+2` and `+4` onto `+4` across consecutive players, accumulating the draw penalty until a player draws it. |
 | `draw_until_playable` | `bool` | `true` | Allow drawing one card at a time until a playable card is obtained. When `false`, at most one card can be drawn per turn (auto-advancing if still unplayable). |
 | `allow_pass` | `bool` | `true` | Allow players to pass their turn (blocked while a queued draw penalty is active). |
+| `keep_turn_after_draw_penalty` | `bool` | `false` | Allow a player to keep their turn and continue playing after being forced to draw `+2` or `+4` penalty cards. |
+| `skip_card_queuing` | `bool` | `false` | Queue `Skip` cards across consecutive players so the target player can counter with their own `Skip` card or pass to accept the skip penalty. |
+| `skip_multiple_turns` | `bool` | `false` | Block the targeted player for `N` turns when `N` `Skip` cards are stacked/queued together. Mutually exclusive with `skip_multiple_players`. |
+| `skip_multiple_players` | `bool` | `false` | Skip `N` consecutive players around the table (wrapping around, including the player who played the cards) for 1 turn each when `N` `Skip` cards are stacked/queued together. Mutually exclusive with `skip_multiple_turns`. |
 
 ## API Preview
 These are just **examples**.
@@ -93,6 +97,10 @@ rules: dict[str, Any] = {
     'draw_card_queuing': True,
     'draw_until_playable': True,
     'allow_pass': True,
+    'keep_turn_after_draw_penalty': True,
+    'skip_card_queuing': True,
+    'skip_multiple_turns': True,
+    'skip_multiple_players': False,
 }
 
 table = Table(players, rules)

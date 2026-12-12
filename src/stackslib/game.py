@@ -121,6 +121,8 @@ class Table:
         self.direction: int = 1
         self.pending_draw: int = 0
         self.pending_draw_card_type: Optional[CardType] = None
+        self.pending_skips: int = 0
+        self.skipped_turns: dict[Player, int] = {}
         self.has_drawn_this_turn: bool = False
         for player in players:
             player.hand = self.deck.draw(self.rules['starting_cards'])
@@ -135,10 +137,12 @@ class Table:
 
     def is_card_playable(self, card: Card) -> bool:
         """
-        Checks whether a card can currently be played considering active draw queues.
+        Checks whether a card can currently be played considering active draw or skip queues.
         """
         if self.pending_draw > 0:
             return card.card_type == self.pending_draw_card_type
+        if self.pending_skips > 0:
+            return card.card_type == CardType.CARD_SKIP
         return card.playable(self.last_played_card)
 
     def play(self, card: Card, player: Player, stacking_active: bool = False) -> GameEvent:
@@ -209,11 +213,28 @@ class Table:
 
             self.has_drawn_this_turn = False
             if card.card_type == CardType.CARD_SKIP:
-                self.skip_next_player()
+                skip_count = 1 + len(stacked_cards)
+                if self.rules['skip_card_queuing']:
+                    self.pending_skips += skip_count
+                    self.set_next_turn()
+                elif self.rules['skip_multiple_turns']:
+                    target = self.next_turn
+                    self.skipped_turns[target] = self.skipped_turns.get(target, 0) + skip_count
+                    self.set_next_turn()
+                elif self.rules['skip_multiple_players']:
+                    self.skip_players(skip_count)
+                else:
+                    self.skip_next_player()
             elif card.card_type == CardType.CARD_REVERSE:
                 if len(self.players) > 2:
                     self.reverse_queue()
                     self.set_next_turn()
+            elif (
+                draw_amount > 0
+                and not self.rules['draw_card_queuing']
+                and not self.rules['keep_turn_after_draw_penalty']
+            ):
+                self.skip_next_player()
             else:
                 self.set_next_turn()
 
@@ -226,13 +247,19 @@ class Table:
         if player != self.turn:
             raise DrawNotAllowedError("It is not your turn.")
 
+        if self.pending_skips > 0:
+            raise DrawNotAllowedError("You must play a skip card or pass to accept the skip.")
+
         if self.pending_draw > 0:
             amount = self.pending_draw
             drawn_cards = self.deck.draw(amount)
             player.hand.extend(drawn_cards)
             self.pending_draw = 0
             self.pending_draw_card_type = None
-            self.set_next_turn()
+            if not self.rules['keep_turn_after_draw_penalty']:
+                self.set_next_turn()
+            else:
+                self.has_drawn_this_turn = False
             return drawn_cards
 
         if self.rules['draw_until_playable']:
@@ -255,12 +282,25 @@ class Table:
 
     def pass_turn(self, player: Player) -> None:
         """
-        Passes the current player's turn if allowed by the active rules.
+        Passes the current player's turn if allowed by the active rules,
+        or accepts an active queued skip penalty.
         """
         if player != self.turn:
             raise TurnPassNotAllowedError("It is not your turn.")
         if self.pending_draw > 0:
             raise TurnPassNotAllowedError(f"You must play a draw card or draw {self.pending_draw} cards.")
+        if self.pending_skips > 0:
+            skip_count = self.pending_skips
+            self.pending_skips = 0
+            if self.rules['skip_multiple_turns']:
+                if skip_count > 1:
+                    self.skipped_turns[player] = self.skipped_turns.get(player, 0) + (skip_count - 1)
+                self.set_next_turn()
+            elif self.rules['skip_multiple_players']:
+                self.skip_players(skip_count - 1)
+            else:
+                self.set_next_turn()
+            return
         if not self.rules['allow_pass']:
             raise TurnPassNotAllowedError("Passing turns is disabled by the game rules.")
         self.set_next_turn()
@@ -276,16 +316,40 @@ class Table:
     def next_turn(self) -> Player:
         return self.players[(self.turn_index + self.direction) % len(self.players)]
 
+    def get_skipped_turns(self, player: Player) -> int:
+        return self.skipped_turns.get(player, 0)
+
+    def _consume_skipped_turns(self) -> list[Player]:
+        skipped: list[Player] = []
+        while self.players and self.skipped_turns.get(self.turn, 0) > 0:
+            skipped_player = self.turn
+            remaining = self.skipped_turns[skipped_player] - 1
+            if remaining > 0:
+                self.skipped_turns[skipped_player] = remaining
+            else:
+                del self.skipped_turns[skipped_player]
+            skipped.append(skipped_player)
+            self.turn_index = (self.turn_index + self.direction) % len(self.players)
+        return skipped
+
     def set_next_turn(self):
         self.turn_index = (self.turn_index + self.direction) % len(self.players)
+        self._consume_skipped_turns()
         self.has_drawn_this_turn = False
 
     def reverse_queue(self):
         self.direction *= -1
 
-    def skip_next_player(self):
-        self.turn_index = (self.turn_index + self.direction) % len(self.players)
+    def skip_players(self, count: int = 1) -> list[Player]:
+        skipped: list[Player] = []
+        for _ in range(count):
+            self.turn_index = (self.turn_index + self.direction) % len(self.players)
+            skipped.append(self.turn)
         self.set_next_turn()
+        return skipped
+
+    def skip_next_player(self):
+        self.skip_players(1)
 
 
 class Game(Table):
@@ -344,11 +408,19 @@ class Turn:
         return max(set(card_colors), key=card_colors.count)
 
     def get_result(self) -> Optional[Card]:
+        if self.table.pending_skips > 0:
+            if self.playable_cards:
+                return random.choice(self.playable_cards)
+            self.table.pass_turn(self.table.turn)
+            return None
+
         if self.table.pending_draw > 0:
             if self.playable_cards:
                 return random.choice(self.playable_cards)
-            self.table.draw_card(self.table.turn)
-            return None
+            current_player = self.table.turn
+            self.table.draw_card(current_player)
+            if self.table.turn != current_player:
+                return None
 
         if self.playable_cards:
             return random.choice(self.playable_cards)

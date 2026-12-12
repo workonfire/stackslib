@@ -356,6 +356,190 @@ class MultiplayerComputerTest(unittest.TestCase):
         self.assertEqual(room.game.turn, bob)
         self.assertEqual(room.game.last_played_card, Card(CardType.CARD_7, CardColor.RED))
 
+    def test_computer_keeps_turn_and_plays_after_queued_draw_penalty(self):
+        rules = {
+            'starting_cards': 3,
+            'card_stacking': False,
+            'draw_card_queuing': True,
+            'keep_turn_after_draw_penalty': True,
+        }
+        server = UnoServer(rules, computer_turn_delay=0)
+        room = Room("test", server.rules.copy())
+        alice_socket = RecordingWebSocket()
+        alice = room.add_player("alice", alice_socket)
+        bot = room.add_computer()
+
+        room.game = Game([alice, bot], rules)
+        room.game.deck = ScriptedDeck([
+            Card(CardType.CARD_7, CardColor.RED),
+            Card(CardType.CARD_8, CardColor.GREEN),
+        ])
+        room.game.stack = [Card(CardType.CARD_5, CardColor.RED)]
+        alice.hand = [Card(CardType.CARD_PLUS_2, CardColor.RED), Card(CardType.CARD_1, CardColor.BLUE)]
+        bot.hand = [Card(CardType.CARD_2, CardColor.YELLOW)]
+
+        asyncio.run(server._handle_message(
+            room,
+            alice,
+            '{"action": "play", "card": {"type": "CARD_PLUS_2", "color": "RED"}}',
+        ))
+
+        self.assertEqual(room.game.pending_draw, 0)
+        self.assertEqual(len(bot.hand), 2)
+        self.assertEqual(room.game.last_played_card, Card(CardType.CARD_7, CardColor.RED))
+        self.assertEqual(room.game.turn, alice)
+        info_messages = [msg['message'] for msg in alice_socket.messages if msg.get('type') == 'info']
+        self.assertIn('computer1 drew 2 cards.', info_messages)
+        play_events = [msg for msg in alice_socket.messages if msg.get('type') == 'play']
+        self.assertEqual([event['player'] for event in play_events], ['alice', 'computer1'])
+
+    def test_computer_keeps_turn_or_is_skipped_without_queuing_based_on_rule(self):
+        # Enabled: bot receives +2 and still plays its turn
+        rules_keep = {
+            'starting_cards': 3,
+            'card_stacking': False,
+            'draw_card_queuing': False,
+            'keep_turn_after_draw_penalty': True,
+        }
+        server_keep = UnoServer(rules_keep, computer_turn_delay=0)
+        room_keep = Room("keep", server_keep.rules.copy())
+        alice_socket = RecordingWebSocket()
+        bob_socket = RecordingWebSocket()
+        alice = room_keep.add_player("alice", alice_socket)
+        bot = room_keep.add_computer()
+        bob = room_keep.add_player("bob", bob_socket)
+
+        room_keep.game = Game([alice, bot, bob], rules_keep)
+        room_keep.game.deck = ScriptedDeck([
+            Card(CardType.CARD_8, CardColor.GREEN),
+            Card(CardType.CARD_9, CardColor.YELLOW),
+        ])
+        room_keep.game.stack = [Card(CardType.CARD_5, CardColor.RED)]
+        alice.hand = [Card(CardType.CARD_PLUS_2, CardColor.RED), Card(CardType.CARD_1, CardColor.BLUE)]
+        bot.hand = [Card(CardType.CARD_7, CardColor.RED), Card(CardType.CARD_2, CardColor.BLUE)]
+        bob.hand = [Card(CardType.CARD_3, CardColor.BLUE)]
+
+        asyncio.run(server_keep._handle_message(
+            room_keep,
+            alice,
+            '{"action": "play", "card": {"type": "CARD_PLUS_2", "color": "RED"}}',
+        ))
+
+        self.assertEqual(len(bot.hand), 3)
+        self.assertEqual(room_keep.game.last_played_card, Card(CardType.CARD_7, CardColor.RED))
+        self.assertEqual(room_keep.game.turn, bob)
+
+        # Disabled: bot receives +2 and is skipped, so turn moves directly to bob
+        rules_skip = {
+            'starting_cards': 3,
+            'card_stacking': False,
+            'draw_card_queuing': False,
+            'keep_turn_after_draw_penalty': False,
+        }
+        server_skip = UnoServer(rules_skip, computer_turn_delay=0)
+        room_skip = Room("skip", server_skip.rules.copy())
+        alice_socket_2 = RecordingWebSocket()
+        bob_socket_2 = RecordingWebSocket()
+        alice_2 = room_skip.add_player("alice", alice_socket_2)
+        bot_2 = room_skip.add_computer()
+        bob_2 = room_skip.add_player("bob", bob_socket_2)
+
+        room_skip.game = Game([alice_2, bot_2, bob_2], rules_skip)
+        room_skip.game.stack = [Card(CardType.CARD_5, CardColor.RED)]
+        alice_2.hand = [Card(CardType.CARD_PLUS_2, CardColor.RED), Card(CardType.CARD_1, CardColor.BLUE)]
+        bot_2.hand = [Card(CardType.CARD_7, CardColor.RED), Card(CardType.CARD_2, CardColor.BLUE)]
+        bob_2.hand = [Card(CardType.CARD_3, CardColor.BLUE)]
+
+        asyncio.run(server_skip._handle_message(
+            room_skip,
+            alice_2,
+            '{"action": "play", "card": {"type": "CARD_PLUS_2", "color": "RED"}}',
+        ))
+
+        self.assertEqual(len(bot_2.hand), 4)
+        self.assertEqual(room_skip.game.last_played_card, Card(CardType.CARD_PLUS_2, CardColor.RED))
+        self.assertEqual(room_skip.game.turn, bob_2)
+
+    def test_computers_counter_and_accept_queued_skips(self):
+        rules = {
+            'starting_cards': 3,
+            'card_stacking': True,
+            'allow_pass': False,
+            'skip_card_queuing': True,
+            'skip_multiple_turns': True,
+        }
+        server = UnoServer(rules, computer_turn_delay=0)
+        room = Room("test", server.rules.copy())
+        alice_socket = RecordingWebSocket()
+        alice = room.add_player("alice", alice_socket)
+        bot1 = room.add_computer()
+        bot2 = room.add_computer()
+
+        room.game = Game([alice, bot1, bot2], rules)
+        room.game.stack = [Card(CardType.CARD_5, CardColor.RED)]
+        alice.hand = [
+            Card(CardType.CARD_SKIP, CardColor.RED),
+            Card(CardType.CARD_SKIP, CardColor.BLUE),
+            Card(CardType.CARD_1, CardColor.YELLOW),
+        ]
+        bot1.hand = [
+            Card(CardType.CARD_SKIP, CardColor.GREEN),
+            Card(CardType.CARD_2, CardColor.YELLOW),
+        ]
+        bot2.hand = [Card(CardType.CARD_3, CardColor.GREEN)]
+
+        asyncio.run(server._handle_message(
+            room,
+            alice,
+            '{"action": "play", "card": {"type": "CARD_SKIP", "color": "RED"}}',
+        ))
+
+        # Alice plays 2 Skips, bot1 counters with 1 Skip (total 3), bot2 has no Skip -> skipped for 3 turns (2 remaining), back to Alice
+        self.assertEqual(room.game.pending_skips, 0)
+        self.assertEqual(room.game.get_skipped_turns(bot2), 2)
+        self.assertEqual(room.game.turn, alice)
+        info_messages = [msg['message'] for msg in alice_socket.messages if msg.get('type') == 'info']
+        self.assertIn('computer2 was skipped for 3 turns.', info_messages)
+
+    def test_computers_respect_skip_multiple_players_rule(self):
+        rules = {
+            'starting_cards': 3,
+            'card_stacking': True,
+            'skip_card_queuing': False,
+            'skip_multiple_players': True,
+        }
+        server = UnoServer(rules, computer_turn_delay=0)
+        room = Room("test", server.rules.copy())
+        alice_socket = RecordingWebSocket()
+        alice = room.add_player("alice", alice_socket)
+        bot1 = room.add_computer()
+        bot2 = room.add_computer()
+        bot3 = room.add_computer()
+        bot4 = room.add_computer()
+
+        room.game = Game([alice, bot1, bot2, bot3, bot4], rules)
+        room.game.stack = [Card(CardType.CARD_5, CardColor.RED)]
+        alice.hand = [
+            Card(CardType.CARD_SKIP, CardColor.RED),
+            Card(CardType.CARD_SKIP, CardColor.BLUE),
+            Card(CardType.CARD_SKIP, CardColor.GREEN),
+            Card(CardType.CARD_SKIP, CardColor.YELLOW),
+            Card(CardType.CARD_1, CardColor.YELLOW),
+        ]
+        for bot in (bot1, bot2, bot3, bot4):
+            bot.hand = [Card(CardType.CARD_2, CardColor.YELLOW)]
+
+        asyncio.run(server._handle_message(
+            room,
+            alice,
+            '{"action": "play", "card": {"type": "CARD_SKIP", "color": "RED"}}',
+        ))
+
+        # All 4 bots (computer1..4) are skipped for 1 turn each -> turn returns directly to alice without any bot playing
+        play_events = [msg for msg in alice_socket.messages if msg.get('type') == 'play']
+        self.assertEqual([event['player'] for event in play_events], ['alice'])
+        self.assertEqual(room.game.turn, alice)
+
 
 if __name__ == '__main__':
     unittest.main()

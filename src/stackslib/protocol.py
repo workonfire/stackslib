@@ -59,6 +59,12 @@ def game_view_for_player(game: Game, player: Player) -> dict[str, Any]:
             if game.pending_draw_card_type is not None
             else None
         ),
+        'pending_skips': game.pending_skips,
+        'skipped_turns': {
+            table_player.name: turns
+            for table_player, turns in game.skipped_turns.items()
+            if turns > 0
+        },
         'has_drawn_this_turn': game.has_drawn_this_turn,
         'rules': game.rules,
     }
