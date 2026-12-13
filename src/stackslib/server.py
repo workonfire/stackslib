@@ -2,11 +2,11 @@ import asyncio
 import argparse
 import json
 import logging
-import random
 from dataclasses import dataclass, field
 from typing import Any
 
-from stackslib.enums import CardColor, GameEventType
+from stackslib.ai import AIDecision, parse_ai_difficulty
+from stackslib.enums import AIDifficulty, CardColor, GameEventType
 from stackslib.exceptions import (
     CardNotInPossessionError,
     CardNotPlayableError,
@@ -69,9 +69,14 @@ class Room:
             index += 1
         return f"computer{index}"
 
-    def add_computer(self, name: str | None = None) -> Player:
+    def add_computer(
+        self,
+        name: str | None = None,
+        difficulty: AIDifficulty | str | None = None,
+    ) -> Player:
         if self.started:
             raise ValueError("This game has already started.")
+        parsed_difficulty = parse_ai_difficulty(difficulty)
         if name is not None:
             normalized_name = name.strip().lower()
             if not normalized_name:
@@ -81,7 +86,7 @@ class Room:
             computer_name = normalized_name
         else:
             computer_name = self._next_computer_name()
-        player = Player(computer_name, is_computer=True)
+        player = Player(computer_name, is_computer=True, ai_difficulty=parsed_difficulty)
         self.players[computer_name] = player
         return player
 
@@ -260,6 +265,7 @@ class UnoServer:
     async def _add_computer(self, room: Room, player: Player, message: dict[str, Any]) -> None:
         count = message.get('count', 1)
         name = message.get('name')
+        raw_difficulty = message.get('difficulty', message.get('ai_difficulty'))
         if not isinstance(count, int) or isinstance(count, bool) or count < 1:
             await self._send(room.connections[player.name], error_message("Computer count must be a positive integer."))
             return
@@ -269,11 +275,19 @@ class UnoServer:
                 error_message("Cannot specify a single name when adding multiple computers."),
             )
             return
+        try:
+            difficulty = parse_ai_difficulty(raw_difficulty)
+        except ValueError as error:
+            await self._send(room.connections[player.name], error_message(str(error)))
+            return
 
         added_computers: list[Player] = []
         try:
             for _ in range(count):
-                computer = room.add_computer(str(name) if name is not None else None)
+                computer = room.add_computer(
+                    str(name) if name is not None else None,
+                    difficulty=difficulty,
+                )
                 added_computers.append(computer)
         except ValueError as error:
             for computer in added_computers:
@@ -346,14 +360,12 @@ class UnoServer:
                     await self._send(room.connections[player.name], error_message("Wild cards require a color."))
                     return
                 selected_color = CardColor[color_name]
-            event = game.play(card, player)
-            stacked_cards = event.payload.get('stacked_cards') if event.type == GameEventType.AWAIT_COLOR_INPUT else None
-            if event.type == GameEventType.AWAIT_COLOR_INPUT:
-                game.stack[0] = Card(card.card_type, selected_color)
-                event = GameEvent(
-                    GameEventType.COLOR_CHANGED,
-                    {'player': player, 'new_color': selected_color},
-                )
+            event = game.play(card, player, chosen_color=selected_color)
+            stacked_cards = (
+                event.payload.pop('stacked_cards', None)
+                if event.type == GameEventType.COLOR_CHANGED
+                else None
+            )
             await self._broadcast_room(room, {
                 'type': 'play',
                 'player': player.name,
@@ -454,12 +466,10 @@ class UnoServer:
         if game is None or not game.active or game.turn != computer:
             return
 
-        card: Card | None = None
+        decision: AIDecision | None = None
         if game.pending_skips > 0:
-            playable = Turn(game).playable_cards
-            if playable:
-                card = random.choice(playable)
-            else:
+            decision = Turn(game).choose_decision()
+            if decision is None:
                 skipped_count = game.pending_skips
                 game.pass_turn(computer)
                 await self._broadcast_room(
@@ -469,10 +479,8 @@ class UnoServer:
                 await self._broadcast_room_state(room)
                 return
         elif game.pending_draw > 0:
-            playable = Turn(game).playable_cards
-            if playable:
-                card = random.choice(playable)
-            else:
+            decision = Turn(game).choose_decision()
+            if decision is None:
                 drawn_cards = game.draw_card(computer)
                 count = len(drawn_cards)
                 if count == 1:
@@ -483,26 +491,27 @@ class UnoServer:
                 if game.turn != computer:
                     return
 
-        if card is None:
-            playable = Turn(game).playable_cards
-            if not playable:
+        if decision is None:
+            decision = Turn(game).choose_decision()
+            if decision is None:
                 if game.rules['draw_until_playable']:
                     while not Turn(game).playable_cards:
                         game.draw_card(computer)
                         await self._broadcast_room(room, info_message(f"{computer.name} drew a card."))
                         await self._broadcast_room_state(room)
-                    card = random.choice(Turn(game).playable_cards)
+                    decision = Turn(game).choose_decision()
                 else:
                     game.draw_card(computer)
                     await self._broadcast_room(room, info_message(f"{computer.name} drew a card."))
                     await self._broadcast_room_state(room)
                     if game.turn != computer or not Turn(game).playable_cards:
                         return
-                    card = random.choice(Turn(game).playable_cards)
-            else:
-                card = random.choice(playable)
+                    decision = Turn(game).choose_decision()
 
-        event = game.play(card, computer)
+        if decision is None:
+            return
+
+        event = game.play(decision.card, computer, chosen_color=decision.chosen_color)
         stacked_cards = (
             event.payload.pop('stacked_cards', None)
             if event.type == GameEventType.COLOR_CHANGED
@@ -511,7 +520,7 @@ class UnoServer:
         await self._broadcast_room(room, {
             'type': 'play',
             'player': computer.name,
-            'card': card_to_dict(card),
+            'card': card_to_dict(decision.card),
         })
         if stacked_cards and game.get_winner() is None:
             await self._broadcast_room(room, {

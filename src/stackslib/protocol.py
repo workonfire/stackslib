@@ -36,6 +36,7 @@ def player_public_view(player: Player) -> dict[str, Any]:
         'name': player.name,
         'cards': len(player.hand),
         'is_computer': player.is_computer,
+        'ai_difficulty': player.ai_difficulty.name.lower() if player.is_computer else None,
     }
 
 

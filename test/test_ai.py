@@ -1,0 +1,375 @@
+import asyncio
+import random
+import unittest
+
+from stackslib.ai import (
+    AIDecision,
+    BeliefTracker,
+    HeuristicAI,
+    MonteCarloAI,
+    PublicActionRecord,
+    RandomAI,
+    build_public_view,
+    create_ai,
+    parse_ai_difficulty,
+)
+from stackslib.enums import AIDifficulty, CardColor, CardType
+from stackslib.game import Card, Game, Player, Table, Turn
+from stackslib.protocol import game_view_for_player, lobby_view
+from stackslib.server import Room, UnoServer
+
+
+class RecordingWebSocket:
+    def __init__(self):
+        self.messages = []
+        self.closed = False
+
+    async def send(self, message):
+        import json
+        self.messages.append(json.loads(message))
+
+    async def close(self):
+        self.closed = True
+
+
+class AITest(unittest.TestCase):
+    def test_parse_ai_difficulty_and_factory(self):
+        self.assertEqual(parse_ai_difficulty(None), AIDifficulty.MEDIUM)
+        self.assertEqual(parse_ai_difficulty('easy'), AIDifficulty.EASY)
+        self.assertEqual(parse_ai_difficulty(' MEDIUM '), AIDifficulty.MEDIUM)
+        self.assertEqual(parse_ai_difficulty('Hard'), AIDifficulty.HARD)
+        self.assertEqual(parse_ai_difficulty(AIDifficulty.HARD), AIDifficulty.HARD)
+
+        self.assertIsInstance(create_ai('easy'), RandomAI)
+        self.assertIsInstance(create_ai('medium'), HeuristicAI)
+        self.assertIsInstance(create_ai('hard'), MonteCarloAI)
+
+        for bad in ('impossible', '', 123, True):
+            with self.assertRaises(ValueError):
+                parse_ai_difficulty(bad)  # type: ignore[arg-type]
+
+    def test_public_view_never_leaks_opponent_hands_and_ai_is_fair(self):
+        bot = Player("bot", is_computer=True, ai_difficulty="medium")
+        opp = Player("opp", is_computer=False)
+        table = Table([bot, opp], {'starting_cards': 3, 'card_stacking': False})
+        table.stack = [Card(CardType.CARD_5, CardColor.RED)]
+        bot.hand = [
+            Card(CardType.CARD_7, CardColor.RED),
+            Card(CardType.CARD_WILDCARD, None),
+            Card(CardType.CARD_2, CardColor.BLUE),
+        ]
+
+        opp.hand = [Card(CardType.CARD_1, CardColor.RED), Card(CardType.CARD_2, CardColor.RED)]
+        view_a = build_public_view(table, bot)
+        decision_a = HeuristicAI(rng=random.Random(1)).choose_play(view_a)
+
+        # Completely change opponent's hidden cards while preserving card count
+        opp.hand = [Card(CardType.CARD_9, CardColor.YELLOW), Card(CardType.CARD_PLUS_4, None)]
+        view_b = build_public_view(table, bot)
+        decision_b = HeuristicAI(rng=random.Random(1)).choose_play(view_b)
+
+        self.assertEqual(view_a, view_b)
+        self.assertEqual(decision_a, decision_b)
+
+    def test_heuristic_always_takes_immediate_win_including_auto_stacking(self):
+        bot = Player("bot", is_computer=True, ai_difficulty="medium")
+        opp = Player("opp")
+        table = Table([bot, opp], {'starting_cards': 3, 'card_stacking': True})
+        table.stack = [Card(CardType.CARD_5, CardColor.RED)]
+        # Playing 5 BLUE auto-stacks 5 GREEN, leaving 0 cards -> immediate win!
+        bot.hand = [
+            Card(CardType.CARD_5, CardColor.BLUE),
+            Card(CardType.CARD_5, CardColor.GREEN),
+        ]
+        opp.hand = [Card(CardType.CARD_1, CardColor.YELLOW)]
+
+        decision = Turn(table).choose_decision()
+        self.assertIsNotNone(decision)
+        self.assertEqual(decision.card.card_type, CardType.CARD_5)
+
+        # Even with another playable card present, stacking to 0 wins immediately
+        bot.hand = [
+            Card(CardType.CARD_7, CardColor.RED),
+            Card(CardType.CARD_5, CardColor.BLUE),
+            Card(CardType.CARD_5, CardColor.GREEN),
+        ]
+        decision = Turn(table).choose_decision()
+        self.assertIsNotNone(decision)
+        self.assertEqual(decision.card.card_type, CardType.CARD_5)
+
+    def test_heuristic_chooses_stack_order_that_leaves_best_top_color(self):
+        bot = Player("bot", is_computer=True, ai_difficulty="medium")
+        opp = Player("opp")
+        table = Table([bot, opp], {'starting_cards': 3, 'card_stacking': True})
+        table.stack = [Card(CardType.CARD_5, CardColor.GREEN)]
+        # Both 5 RED and 5 BLUE are playable on 5 GREEN.
+        # Playing 5 RED first causes 5 BLUE to stack last -> top color becomes BLUE (matches 3 cards in hand!).
+        # Playing 5 BLUE first causes 5 RED to stack last -> top color becomes RED (0 RED cards left!).
+        bot.hand = [
+            Card(CardType.CARD_5, CardColor.RED),
+            Card(CardType.CARD_5, CardColor.BLUE),
+            Card(CardType.CARD_1, CardColor.BLUE),
+            Card(CardType.CARD_2, CardColor.BLUE),
+            Card(CardType.CARD_3, CardColor.BLUE),
+        ]
+        opp.hand = [Card(CardType.CARD_9, CardColor.YELLOW)] * 5
+
+        decision = Turn(table).choose_decision()
+        self.assertIsNotNone(decision)
+        self.assertEqual(decision.card, Card(CardType.CARD_5, CardColor.RED))
+
+    def test_heuristic_chains_extra_turn_reverse_to_win_in_two_player_game(self):
+        bot = Player("bot", is_computer=True, ai_difficulty="medium")
+        opp = Player("opp")
+        table = Table([bot, opp], {'starting_cards': 3, 'card_stacking': False})
+        table.stack = [Card(CardType.CARD_5, CardColor.RED)]
+        # Playing REVERSE RED gives an immediate extra turn -> followed by 7 RED wins right now!
+        bot.hand = [
+            Card(CardType.CARD_7, CardColor.RED),
+            Card(CardType.CARD_REVERSE, CardColor.RED),
+        ]
+        opp.hand = [Card(CardType.CARD_1, CardColor.RED)]
+
+        decision = Turn(table).choose_decision()
+        self.assertIsNotNone(decision)
+        self.assertEqual(decision.card, Card(CardType.CARD_REVERSE, CardColor.RED))
+
+    def test_heuristic_attacks_threatening_one_card_opponent(self):
+        bot = Player("bot", is_computer=True, ai_difficulty="medium")
+        opp = Player("opp")
+        table = Table([bot, opp], {'starting_cards': 3, 'card_stacking': False})
+        table.stack = [Card(CardType.CARD_5, CardColor.RED)]
+        bot.hand = [
+            Card(CardType.CARD_7, CardColor.RED),
+            Card(CardType.CARD_PLUS_2, CardColor.RED),
+            Card(CardType.CARD_2, CardColor.BLUE),
+            Card(CardType.CARD_3, CardColor.GREEN),
+        ]
+        opp.hand = [Card(CardType.CARD_9, CardColor.YELLOW)]  # 1 card left!
+
+        decision = Turn(table).choose_decision()
+        self.assertIsNotNone(decision)
+        self.assertEqual(decision.card, Card(CardType.CARD_PLUS_2, CardColor.RED))
+
+    def test_heuristic_uses_reverse_strategically_in_multiplayer(self):
+        bot = Player("bot", is_computer=True, ai_difficulty="medium")
+        next_opp = Player("next_opp")
+        prev_opp = Player("prev_opp")
+        table = Table([bot, next_opp, prev_opp], {'starting_cards': 3, 'card_stacking': False})
+        table.stack = [Card(CardType.CARD_5, CardColor.RED)]
+        bot.hand = [
+            Card(CardType.CARD_7, CardColor.RED),
+            Card(CardType.CARD_REVERSE, CardColor.RED),
+            Card(CardType.CARD_2, CardColor.RED),
+        ]
+
+        # Next opponent has 1 card, previous opponent has 6 cards -> REVERSE protects against next_opp!
+        next_opp.hand = [Card(CardType.CARD_1, CardColor.BLUE)]
+        prev_opp.hand = [Card(CardType.CARD_1, CardColor.BLUE)] * 6
+        decision = Turn(table).choose_decision()
+        self.assertIsNotNone(decision)
+        self.assertEqual(decision.card, Card(CardType.CARD_REVERSE, CardColor.RED))
+
+        # Swap: next opponent has 6 cards, previous opponent has 1 card -> do NOT reverse into prev_opp!
+        next_opp.hand = [Card(CardType.CARD_1, CardColor.BLUE)] * 6
+        prev_opp.hand = [Card(CardType.CARD_1, CardColor.BLUE)]
+        decision = Turn(table).choose_decision()
+        self.assertIsNotNone(decision)
+        self.assertNotEqual(decision.card.card_type, CardType.CARD_REVERSE)
+
+    def test_heuristic_conserves_wild_when_safe_and_saves_wild_for_final_card(self):
+        bot = Player("bot", is_computer=True, ai_difficulty="medium")
+        opp = Player("opp")
+        table = Table([bot, opp], {'starting_cards': 3, 'card_stacking': False})
+        table.stack = [Card(CardType.CARD_5, CardColor.RED)]
+        opp.hand = [Card(CardType.CARD_1, CardColor.BLUE)] * 6
+
+        # Safe mid-game: play a regular RED card instead of burning WILDCARD
+        bot.hand = [
+            Card(CardType.CARD_7, CardColor.RED),
+            Card(CardType.CARD_WILDCARD, None),
+            Card(CardType.CARD_2, CardColor.RED),
+            Card(CardType.CARD_3, CardColor.RED),
+        ]
+        decision = Turn(table).choose_decision()
+        self.assertIsNotNone(decision)
+        self.assertFalse(decision.card.is_wild)
+        self.assertEqual(decision.card.color, CardColor.RED)
+
+        # 2 cards left [7 RED, WILDCARD]: play 7 RED to leave unblockable WILDCARD as final card
+        bot.hand = [
+            Card(CardType.CARD_7, CardColor.RED),
+            Card(CardType.CARD_WILDCARD, None),
+        ]
+        decision = Turn(table).choose_decision()
+        self.assertIsNotNone(decision)
+        self.assertEqual(decision.card, Card(CardType.CARD_7, CardColor.RED))
+
+    def test_heuristic_understands_skip_multiple_players_wrap_around(self):
+        bot = Player("bot", is_computer=True, ai_difficulty="medium")
+        p2 = Player("p2")
+        p3 = Player("p3")
+        table = Table([bot, p2, p3], {
+            'starting_cards': 3,
+            'card_stacking': True,
+            'skip_multiple_players': True,
+        })
+        table.stack = [Card(CardType.CARD_5, CardColor.RED)]
+        p2.hand = [Card(CardType.CARD_1, CardColor.BLUE)] * 5
+        p3.hand = [Card(CardType.CARD_2, CardColor.BLUE)] * 5
+
+        # 2 skips in 3-player game -> skips p2 and p3 -> extra turn for bot!
+        bot.hand = [
+            Card(CardType.CARD_SKIP, CardColor.RED),
+            Card(CardType.CARD_SKIP, CardColor.BLUE),
+            Card(CardType.CARD_7, CardColor.RED),
+            Card(CardType.CARD_9, CardColor.BLUE),
+        ]
+        decision = Turn(table).choose_decision()
+        self.assertIsNotNone(decision)
+        self.assertEqual(decision.card.card_type, CardType.CARD_SKIP)
+
+    def test_belief_tracker_infers_missing_and_preferred_colors(self):
+        bot = Player("bot", is_computer=True, ai_difficulty="medium")
+        opp = Player("opp")
+        table = Table([bot, opp], {'starting_cards': 5, 'draw_until_playable': True})
+        table.stack = [Card(CardType.CARD_5, CardColor.RED)]
+        # Opponent drew twice on RED (likely has no RED) and previously chose GREEN on a wild
+        table.history = [
+            PublicActionRecord(
+                player_name="opp",
+                action="play",
+                card_type=CardType.CARD_WILDCARD,
+                chosen_color=CardColor.GREEN,
+                top_card_type_before=CardType.CARD_3,
+                top_card_color_before=CardColor.YELLOW,
+            ),
+            PublicActionRecord(
+                player_name="opp",
+                action="draw",
+                top_card_type_before=CardType.CARD_5,
+                top_card_color_before=CardColor.BLUE,
+                drawn_count=1,
+                was_penalty_draw=False,
+            ),
+            PublicActionRecord(
+                player_name="opp",
+                action="draw",
+                top_card_type_before=CardType.CARD_5,
+                top_card_color_before=CardColor.BLUE,
+                drawn_count=1,
+                was_penalty_draw=False,
+            ),
+        ]
+        bot.hand = [
+            Card(CardType.CARD_WILDCARD, None),
+            Card(CardType.CARD_9, CardColor.BLUE),
+            Card(CardType.CARD_9, CardColor.GREEN),
+        ]
+        opp.hand = [Card(CardType.CARD_1, CardColor.GREEN)]  # 1 card threat!
+
+        view = build_public_view(table, bot)
+        beliefs = BeliefTracker.build(view)
+        self.assertLess(beliefs["opp"].color_weights[CardColor.BLUE], 1.0)
+        self.assertGreater(beliefs["opp"].color_weights[CardColor.GREEN], 1.0)
+
+        # Tied hand between BLUE and GREEN -> bot should pick BLUE (opponent likely lacks BLUE) over GREEN!
+        decision = HeuristicAI(rng=random.Random(7)).choose_play(view)
+        self.assertEqual(decision.card, Card(CardType.CARD_WILDCARD, None))
+        self.assertEqual(decision.chosen_color, CardColor.BLUE)
+
+    def test_monte_carlo_hard_ai_returns_valid_smart_decisions(self):
+        bot = Player("bot", is_computer=True, ai_difficulty="hard")
+        opp = Player("opp", is_computer=True, ai_difficulty="easy")
+        table = Table([bot, opp], {
+            'starting_cards': 5,
+            'card_stacking': True,
+            'draw_card_queuing': True,
+            'skip_card_queuing': True,
+        })
+        table.stack = [Card(CardType.CARD_5, CardColor.RED)]
+        bot.hand = [
+            Card(CardType.CARD_7, CardColor.RED),
+            Card(CardType.CARD_PLUS_2, CardColor.RED),
+            Card(CardType.CARD_WILDCARD, None),
+            Card(CardType.CARD_2, CardColor.BLUE),
+        ]
+        opp.hand = [Card(CardType.CARD_1, CardColor.GREEN)]
+
+        strategy = MonteCarloAI(rng=random.Random(42), simulations_per_move=12)
+        view = build_public_view(table, bot)
+        decision = strategy.choose_play(view)
+        self.assertIn(decision.card, view.playable_cards)
+        if decision.card.is_wild:
+            self.assertIsNotNone(decision.chosen_color)
+
+        # Immediate win must be picked immediately by HARD AI as well
+        bot.hand = [Card(CardType.CARD_7, CardColor.RED)]
+        win_decision = strategy.choose_play(build_public_view(table, bot))
+        self.assertEqual(win_decision.card, Card(CardType.CARD_7, CardColor.RED))
+
+    def test_server_add_computer_difficulty_and_protocol_exposure(self):
+        server = UnoServer({'starting_cards': 3}, computer_turn_delay=0)
+        room = Room("test", server.rules.copy())
+        alice_socket = RecordingWebSocket()
+        alice = room.add_player("alice", alice_socket)
+
+        asyncio.run(server._handle_message(room, alice, '{"action": "add_computer"}'))
+        asyncio.run(server._handle_message(room, alice, '{"action": "add_computer", "difficulty": "easy"}'))
+        asyncio.run(server._handle_message(room, alice, '{"action": "add_computer", "name": "pro_bot", "difficulty": "hard"}'))
+        asyncio.run(server._handle_message(room, alice, '{"action": "add_computer", "count": 2, "difficulty": "hard"}'))
+
+        self.assertEqual(room.players['computer1'].ai_difficulty, AIDifficulty.MEDIUM)
+        self.assertEqual(room.players['computer2'].ai_difficulty, AIDifficulty.EASY)
+        self.assertEqual(room.players['pro_bot'].ai_difficulty, AIDifficulty.HARD)
+        self.assertEqual(room.players['computer3'].ai_difficulty, AIDifficulty.HARD)
+        self.assertEqual(room.players['computer4'].ai_difficulty, AIDifficulty.HARD)
+
+        # Invalid difficulty produces error and does not add a bot
+        alice_socket.messages.clear()
+        asyncio.run(server._handle_message(room, alice, '{"action": "add_computer", "difficulty": "godmode"}'))
+        self.assertEqual(alice_socket.messages[-1]['type'], 'error')
+        self.assertNotIn('computer5', room.players)
+
+        # Lobby and game state views expose ai_difficulty cleanly
+        lobby = lobby_view(room.name, list(room.players.values()), room.rules)
+        by_name = {p['name']: p for p in lobby['players']}
+        self.assertIsNone(by_name['alice']['ai_difficulty'])
+        self.assertEqual(by_name['computer1']['ai_difficulty'], 'medium')
+        self.assertEqual(by_name['computer2']['ai_difficulty'], 'easy')
+        self.assertEqual(by_name['pro_bot']['ai_difficulty'], 'hard')
+
+        game = Game(list(room.players.values()), room.rules)
+        state = game_view_for_player(game, alice)
+        state_by_name = {p['name']: p for p in state['players']}
+        self.assertIsNone(state_by_name['alice']['ai_difficulty'])
+        self.assertEqual(state_by_name['pro_bot']['ai_difficulty'], 'hard')
+
+    def test_table_records_human_wild_color_and_draws_in_history(self):
+        server = UnoServer({'starting_cards': 3, 'card_stacking': False}, computer_turn_delay=0)
+        room = Room("test", server.rules.copy())
+        alice_socket = RecordingWebSocket()
+        bob_socket = RecordingWebSocket()
+        alice = room.add_player("alice", alice_socket)
+        bob = room.add_player("bob", bob_socket)
+        room.game = Game([alice, bob], room.rules)
+        room.game.stack = [Card(CardType.CARD_5, CardColor.RED)]
+        alice.hand = [Card(CardType.CARD_WILDCARD, None), Card(CardType.CARD_1, CardColor.YELLOW)]
+        bob.hand = [Card(CardType.CARD_2, CardColor.YELLOW), Card(CardType.CARD_3, CardColor.GREEN)]
+
+        asyncio.run(server._handle_message(
+            room,
+            alice,
+            '{"action": "play", "card": {"type": "CARD_WILDCARD", "color": null}, "color": "YELLOW"}',
+        ))
+
+        self.assertEqual(len(room.game.history), 1)
+        record = room.game.history[0]
+        self.assertEqual(record.player_name, 'alice')
+        self.assertEqual(record.action, 'play')
+        self.assertEqual(record.card_type, CardType.CARD_WILDCARD)
+        self.assertEqual(record.chosen_color, CardColor.YELLOW)
+
+
+if __name__ == '__main__':
+    unittest.main()

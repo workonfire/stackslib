@@ -40,3 +40,9 @@ class CardType(Type):
     CARD_SKIP = auto()
     CARD_WILDCARD = auto()
     CARD_REVERSE = auto()
+
+
+class AIDifficulty(Type):
+    EASY = auto()
+    MEDIUM = auto()
+    HARD = auto()

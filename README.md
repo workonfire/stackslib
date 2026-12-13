@@ -40,12 +40,23 @@ Rules passed via `--rules` configure the **default rules** for newly created roo
 
 Any number of computer players can be added to a room in the lobby using WebSocket actions:
 
-- Add one computer (auto-named `computer1`, `computer2`, ...): `{"action": "add_computer"}`
-- Add multiple computers at once: `{"action": "add_computer", "count": 3}`
-- Add a named computer: `{"action": "add_computer", "name": "bot_anna"}`
+- Add one computer (auto-named `computer1`, `computer2`, ..., default difficulty `medium`): `{"action": "add_computer"}`
+- Add a computer with a specific AI difficulty (`easy`, `medium`, or `hard`): `{"action": "add_computer", "difficulty": "hard"}`
+- Add multiple computers at once: `{"action": "add_computer", "count": 3, "difficulty": "medium"}`
+- Add a named computer: `{"action": "add_computer", "name": "bot_anna", "difficulty": "hard"}`
 - Remove the last computer (or a specific one): `{"action": "remove_computer"}` / `{"action": "remove_computer", "name": "computer1"}`
 
-Computer players automatically take their turns during the game according to all active room rules.
+Computer players automatically take their turns during the game according to all active room rules and only read public game state (never peeking at other players' hands):
+
+- `easy`: random legal move selection.
+- `medium` (default): rule-aware tactical heuristic (auto-stacking optimization, extra-turn winning chains, threat response, queuing defense, wildcard conservation, and opponent color tracking).
+- `hard`: opponent belief tracking combined with determinized Monte Carlo rollouts.
+
+You can benchmark the AI difficulties locally with:
+
+```bash
+python scripts/benchmark_ai.py --games 200
+```
 
 ### Custom rules
 
@@ -81,6 +92,7 @@ cards: list[Card] = deck.draw(15)
 - Inspecting a player
 ```python
 player = Player('wzium')
+bot = Player('Computer', is_computer=True, ai_difficulty='hard')
 if player.is_computer:
     print("The player is a computer.")
 if len(player.hand) == 0:
