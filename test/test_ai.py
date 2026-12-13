@@ -1,4 +1,5 @@
 import asyncio
+from collections import Counter
 import random
 import unittest
 
@@ -7,13 +8,15 @@ from stackslib.ai import (
     BeliefTracker,
     HeuristicAI,
     MonteCarloAI,
+    OpponentBelief,
     PublicActionRecord,
     RandomAI,
+    _FastSimState,
     build_public_view,
     create_ai,
     parse_ai_difficulty,
 )
-from stackslib.enums import AIDifficulty, CardColor, CardType
+from stackslib.enums import AIDifficulty, CardColor, CardType, UNO_CARD_TYPE_COUNTS
 from stackslib.game import Card, Game, Player, Table, Turn
 from stackslib.protocol import game_view_for_player, lobby_view
 from stackslib.server import Room, UnoServer
@@ -369,6 +372,20 @@ class AITest(unittest.TestCase):
         self.assertEqual(record.action, 'play')
         self.assertEqual(record.card_type, CardType.CARD_WILDCARD)
         self.assertEqual(record.chosen_color, CardColor.YELLOW)
+
+    def test_ai_sampling_priors_match_official_uno_probabilities(self):
+        sample_size = 54000
+        belief_samples = OpponentBelief().sample_hand(sample_size, random.Random(12345))
+        belief_counts = Counter(card_type for card_type, _ in belief_samples)
+
+        sim_rng = random.Random(67890)
+        sim_samples = [_FastSimState._random_card(sim_rng) for _ in range(sample_size)]
+        sim_counts = Counter(card_type for card_type, _ in sim_samples)
+
+        for card_type, expected_deck_count in UNO_CARD_TYPE_COUNTS.items():
+            expected_prob = expected_deck_count / 108
+            self.assertAlmostEqual(belief_counts[card_type] / sample_size, expected_prob, delta=0.004)
+            self.assertAlmostEqual(sim_counts[card_type] / sample_size, expected_prob, delta=0.004)
 
 
 if __name__ == '__main__':

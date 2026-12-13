@@ -5,7 +5,14 @@ import math
 import random
 from typing import TYPE_CHECKING, Any, Optional, Sequence
 
-from stackslib.enums import AIDifficulty, CardColor, CardType
+from stackslib.enums import (
+    AIDifficulty,
+    CardColor,
+    CardType,
+    UNO_CARD_POOL,
+    UNO_CARD_TYPE_COUNTS,
+    UNO_WILD_CARD_TYPES,
+)
 
 if TYPE_CHECKING:
     from stackslib.game import Card, Player, Table
@@ -13,7 +20,7 @@ if TYPE_CHECKING:
 
 ALL_COLORS: tuple[CardColor, ...] = tuple(CardColor)
 ALL_CARD_TYPES: tuple[CardType, ...] = tuple(CardType)
-WILD_TYPES: tuple[CardType, ...] = (CardType.CARD_WILDCARD, CardType.CARD_PLUS_4)
+WILD_TYPES: tuple[CardType, ...] = UNO_WILD_CARD_TYPES
 DRAW_TYPES: tuple[CardType, ...] = (CardType.CARD_PLUS_2, CardType.CARD_PLUS_4)
 SPECIAL_TYPES: tuple[CardType, ...] = (
     CardType.CARD_WILDCARD,
@@ -300,20 +307,23 @@ class OpponentBelief:
         if count <= 0:
             return []
 
-        # Base stateless Deck prior: each of 15 CardTypes has 1/15 chance;
-        # colored types split equally across 4 colors (1/4 each).
+        # Base stateless Deck prior matching the standard 108-card UNO deck:
+        # 1 per color for 0, 2 per color for 1-9/+2/Skip/Reverse, and 4 each for Wild and +4.
         weighted_cards: list[tuple[CardType, Optional[CardColor]]] = []
         weights: list[float] = []
+        num_colors = len(ALL_COLORS)
         for card_type in ALL_CARD_TYPES:
+            base_count = UNO_CARD_TYPE_COUNTS[card_type]
             tw = self.type_weights[card_type]
             if card_type in WILD_TYPES:
                 weighted_cards.append((card_type, None))
-                weights.append(max(0.01, tw * self.wild_weight))
+                weights.append(max(0.01, base_count * tw * self.wild_weight))
             else:
+                per_color_count = base_count / num_colors
                 for color in ALL_COLORS:
                     cw = self.color_weights[color]
                     weighted_cards.append((card_type, color))
-                    weights.append(max(0.01, 0.25 * tw * cw))
+                    weights.append(max(0.01, per_color_count * tw * cw))
 
         return rng.choices(weighted_cards, weights=weights, k=count)
 
@@ -832,10 +842,7 @@ class _FastSimState:
 
     @staticmethod
     def _random_card(rng: random.Random) -> SimCard:
-        card_type = rng.choice(ALL_CARD_TYPES)
-        if card_type in WILD_TYPES:
-            return (card_type, None)
-        return (card_type, rng.choice(ALL_COLORS))
+        return rng.choice(UNO_CARD_POOL)
 
     def _draw_random(self, player_idx: int, count: int, rng: random.Random) -> None:
         hand = self.hands[player_idx]
