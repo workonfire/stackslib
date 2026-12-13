@@ -1,0 +1,6 @@
+#!@PYTHON@
+import sys
+from stackslib.server import main
+
+if __name__ == '__main__':
+    sys.exit(main())
