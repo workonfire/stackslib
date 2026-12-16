@@ -1,4 +1,5 @@
 import asyncio
+from collections import Counter
 import io
 import json
 import tempfile
@@ -262,6 +263,69 @@ class GameEngineTest(unittest.TestCase):
                 self.assertIsNone(card.color)
             else:
                 self.assertIsInstance(card.color, CardColor)
+
+    def test_uno_card_pool_composition(self):
+        self.assertEqual(set(UNO_CARD_TYPE_COUNTS.keys()), set(CardType))
+        self.assertEqual(sum(UNO_CARD_TYPE_COUNTS.values()), 108)
+        self.assertEqual(len(UNO_CARD_POOL), 108)
+
+        counts = Counter(UNO_CARD_POOL)
+        self.assertEqual(counts[(CardType.CARD_WILDCARD, None)], 4)
+        self.assertEqual(counts[(CardType.CARD_PLUS_4, None)], 4)
+
+        for color in CardColor:
+            self.assertEqual(counts[(CardType.CARD_0, color)], 1)
+            for card_type in (
+                CardType.CARD_1,
+                CardType.CARD_2,
+                CardType.CARD_3,
+                CardType.CARD_4,
+                CardType.CARD_5,
+                CardType.CARD_6,
+                CardType.CARD_7,
+                CardType.CARD_8,
+                CardType.CARD_9,
+                CardType.CARD_PLUS_2,
+                CardType.CARD_SKIP,
+                CardType.CARD_REVERSE,
+            ):
+                self.assertEqual(counts[(card_type, color)], 2)
+
+    def test_deck_official_uno_probabilities(self):
+        deck = Deck()
+        sample_size = 54000
+        rng_state = random.getstate()
+        try:
+            random.seed(12345)
+            drawn = deck.draw(sample_size)
+        finally:
+            random.setstate(rng_state)
+
+        self.assertEqual(len(drawn), sample_size)
+        type_counts = Counter(card.card_type for card in drawn)
+        card_counts = Counter((card.card_type, card.color) for card in drawn)
+
+        for card_type, expected_deck_count in UNO_CARD_TYPE_COUNTS.items():
+            expected_prob = expected_deck_count / 108
+            observed_prob = type_counts[card_type] / sample_size
+            self.assertAlmostEqual(
+                observed_prob,
+                expected_prob,
+                delta=0.004,
+                msg=f"Unexpected probability for {card_type}: {observed_prob:.5f} vs {expected_prob:.5f}",
+            )
+
+        # Verify specific card+color probabilities (1/108 for 0, 2/108 for 1-9/action, 4/108 for wild/+4)
+        expected_card_counts = Counter(UNO_CARD_POOL)
+        for card_key, expected_deck_count in expected_card_counts.items():
+            expected_prob = expected_deck_count / 108
+            observed_prob = card_counts[card_key] / sample_size
+            self.assertAlmostEqual(
+                observed_prob,
+                expected_prob,
+                delta=0.0025,
+                msg=f"Unexpected probability for {card_key}: {observed_prob:.5f} vs {expected_prob:.5f}",
+            )
 
     def test_player(self):
         player: Player = Player("Computer")

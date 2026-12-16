@@ -87,12 +87,7 @@ class Deck:
 
     @staticmethod
     def _stack() -> Generator[Card, None, None]:
-        card_type: CardType = random.choice([*CardType])
-        color: Optional[CardColor] = (
-            None
-            if card_type in (CardType.CARD_WILDCARD, CardType.CARD_PLUS_4)
-            else random.choice([*CardColor])
-        )
+        card_type, color = random.choice(UNO_CARD_POOL)
         yield Card(card_type, color)
 
     @property

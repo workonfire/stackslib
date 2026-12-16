@@ -7,7 +7,15 @@ A simple Python implementation of the UNO card game.
 ```bash
 git clone https://github.com/workonfire/stackslib.git
 cd stackslib
-python -m pip install -e .
+meson setup build
+meson compile -C build
+meson install -C build
+```
+
+Run the test suite with:
+
+```bash
+meson test -C build
 ```
 
 ## Multiplayer server
