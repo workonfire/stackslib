@@ -239,7 +239,7 @@ def _predict_turn_outcome(
     if card_type == CardType.CARD_SKIP:
         if rules.get('skip_card_queuing', False):
             victim_idx = (idx + direction) % num_players
-            next_idx = _advance_turn_index(idx, direction, skipped, num_players)
+            next_idx = victim_idx
         elif rules.get('skip_multiple_turns', False):
             victim_idx = (idx + direction) % num_players
             skipped[victim_idx] += cards_played
@@ -260,10 +260,9 @@ def _predict_turn_outcome(
             next_idx = idx
     elif card_type in DRAW_TYPES:
         victim_idx = (idx + direction) % num_players
-        if (
-            not rules.get('draw_card_queuing', False)
-            and not rules.get('keep_turn_after_draw_penalty', False)
-        ):
+        if rules.get('draw_card_queuing', False):
+            next_idx = victim_idx
+        elif not rules.get('keep_turn_after_draw_penalty', False):
             temp_idx = (idx + direction) % num_players
             next_idx = _advance_turn_index(temp_idx, direction, skipped, num_players)
         else:
@@ -845,11 +844,12 @@ class _FastSimState:
     def _set_next_turn(self) -> None:
         n = len(self.hands)
         self.turn_index = (self.turn_index + self.direction) % n
-        guard = 0
-        while self.skipped_turns[self.turn_index] > 0 and guard < 100:
-            self.skipped_turns[self.turn_index] -= 1
-            self.turn_index = (self.turn_index + self.direction) % n
-            guard += 1
+        if self.pending_draw == 0 and self.pending_skips == 0:
+            guard = 0
+            while self.skipped_turns[self.turn_index] > 0 and guard < 100:
+                self.skipped_turns[self.turn_index] -= 1
+                self.turn_index = (self.turn_index + self.direction) % n
+                guard += 1
         self.has_drawn = False
 
     def _skip_players(self, count: int) -> None:

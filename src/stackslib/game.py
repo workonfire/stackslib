@@ -455,7 +455,8 @@ class Table:
 
     def set_next_turn(self):
         self.turn_index = (self.turn_index + self.direction) % len(self.players)
-        self._consume_skipped_turns()
+        if self.pending_draw == 0 and self.pending_skips == 0:
+            self._consume_skipped_turns()
         self.has_drawn_this_turn = False
 
     def reverse_queue(self):

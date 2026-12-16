@@ -370,6 +370,61 @@ class AITest(unittest.TestCase):
         self.assertEqual(record.card_type, CardType.CARD_WILDCARD)
         self.assertEqual(record.chosen_color, CardColor.YELLOW)
 
+    def test_ai_prediction_and_rollout_match_queued_draw_on_skipped_player(self):
+        from stackslib.ai import _FastSimState, _predict_turn_outcome
+
+        alice = Player("alice", is_computer=False)
+        hans = Player("hans", is_computer=True, ai_difficulty=AIDifficulty.HARD)
+        rules = {
+            'starting_cards': 2,
+            'draw_card_stacking': True,
+            'draw_card_queuing': True,
+            'keep_turn_after_draw_penalty': True,
+            'skip_card_queuing': True,
+            'skip_multiple_turns': True,
+        }
+        table = Table([alice, hans], rules)
+        table.stack = [Card(CardType.CARD_5, CardColor.GREEN)]
+        table.turn_index = 1
+        table.skipped_turns[alice] = 1
+        alice.hand = [Card(CardType.CARD_1, CardColor.RED)]
+        hans.hand = [
+            Card(CardType.CARD_PLUS_4, None),
+            Card(CardType.CARD_PLUS_4, None),
+            Card(CardType.CARD_2, CardColor.GREEN),
+        ]
+
+        view = build_public_view(table, hans)
+        next_idx, _, victim_idx, gets_extra = _predict_turn_outcome(view, CardType.CARD_PLUS_4, 2)
+        self.assertEqual(next_idx, 0)
+        self.assertEqual(victim_idx, 0)
+        self.assertFalse(gets_extra)
+
+        sim = _FastSimState(
+            hands=[
+                [(CardType.CARD_1, CardColor.RED)],
+                [
+                    (CardType.CARD_PLUS_4, None),
+                    (CardType.CARD_PLUS_4, None),
+                    (CardType.CARD_2, CardColor.GREEN),
+                ],
+            ],
+            top_type=CardType.CARD_5,
+            top_color=CardColor.GREEN,
+            turn_index=1,
+            direction=1,
+            pending_draw=0,
+            pending_draw_type=None,
+            pending_skips=0,
+            skipped_turns=[1, 0],
+            has_drawn=False,
+            rules=rules,
+        )
+        sim.apply_play(0, CardColor.GREEN, random.Random(0))
+        self.assertEqual(sim.turn_index, 0)
+        self.assertEqual(sim.pending_draw, 8)
+        self.assertEqual(sim.skipped_turns[0], 1)
+
 
 if __name__ == '__main__':
     unittest.main()

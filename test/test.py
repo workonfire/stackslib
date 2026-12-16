@@ -1100,6 +1100,145 @@ class GameEngineTest(unittest.TestCase):
         self.assertEqual(table.get_skipped_turns(bot), 1)
         self.assertEqual(table.turn, bob)
 
+    def test_queued_draw_targets_blocked_player_and_preserves_skipped_turns(self):
+        alice = Player("alice")
+        hans = Player("hans")
+        rules = {
+            'starting_cards': 2,
+            'card_stacking': True,
+            'draw_card_stacking': True,
+            'draw_card_queuing': True,
+            'keep_turn_after_draw_penalty': True,
+            'skip_card_queuing': True,
+            'skip_multiple_turns': True,
+        }
+        table = Table([alice, hans], rules)
+        table.deck = ScriptedDeck([Card(CardType.CARD_1, CardColor.RED)] * 8)
+        table.stack = [Card(CardType.CARD_5, CardColor.GREEN)]
+        alice.hand = [
+            Card(CardType.CARD_SKIP, CardColor.GREEN),
+            Card(CardType.CARD_2, CardColor.GREEN),
+            Card(CardType.CARD_9, CardColor.BLUE),
+        ]
+        hans.hand = [
+            Card(CardType.CARD_SKIP, CardColor.BLUE),
+            Card(CardType.CARD_PLUS_4, None),
+            Card(CardType.CARD_PLUS_4, None),
+            Card(CardType.CARD_3, CardColor.GREEN),
+            Card(CardType.CARD_4, CardColor.GREEN),
+            Card(CardType.CARD_6, CardColor.YELLOW),
+        ]
+
+        # Alice plays Green Skip -> Hans counters with Blue Skip -> Alice accepts 2 blocked turns
+        table.play(Card(CardType.CARD_SKIP, CardColor.GREEN), alice)
+        table.play(Card(CardType.CARD_SKIP, CardColor.BLUE), hans)
+        table.pass_turn(alice)
+        self.assertEqual(table.turn, hans)
+        self.assertEqual(table.get_skipped_turns(alice), 1)
+
+        # Hans stacks 2x +4 Green -> penalty must hit Alice immediately, keeping her 1 remaining skip
+        table.play(Card(CardType.CARD_PLUS_4, None), hans, chosen_color=CardColor.GREEN)
+        self.assertEqual(table.pending_draw, 8)
+        self.assertEqual(table.pending_draw_card_type, CardType.CARD_PLUS_4)
+        self.assertEqual(table.turn, alice)
+        self.assertEqual(table.get_skipped_turns(alice), 1)
+
+        # Alice draws the 8 penalty cards (keeps turn via keep_turn_after_draw_penalty=True)
+        drawn = table.draw_card(alice)
+        self.assertEqual(len(drawn), 8)
+        self.assertEqual(table.pending_draw, 0)
+        self.assertEqual(table.turn, alice)
+        self.assertEqual(table.get_skipped_turns(alice), 1)
+
+        # Alice plays a card, then Hans plays a normal card -> Alice's remaining skip is now consumed
+        table.play(Card(CardType.CARD_2, CardColor.GREEN), alice)
+        self.assertEqual(table.turn, hans)
+        self.assertEqual(table.get_skipped_turns(alice), 1)
+
+        table.play(Card(CardType.CARD_3, CardColor.GREEN), hans)
+        self.assertEqual(table.turn, hans)
+        self.assertEqual(table.get_skipped_turns(alice), 0)
+
+        # Next normal play returns turn to Alice
+        table.play(Card(CardType.CARD_4, CardColor.GREEN), hans)
+        self.assertEqual(table.turn, alice)
+
+    def test_blocked_player_can_counter_queued_draw_and_still_serves_skip(self):
+        alice = Player("alice")
+        hans = Player("hans")
+        rules = {
+            'starting_cards': 2,
+            'draw_card_stacking': True,
+            'draw_card_queuing': True,
+            'keep_turn_after_draw_penalty': False,
+            'skip_card_queuing': True,
+            'skip_multiple_turns': True,
+        }
+        table = Table([alice, hans], rules)
+        table.stack = [Card(CardType.CARD_5, CardColor.GREEN)]
+        table.turn_index = 1  # Hans's turn
+        table.skipped_turns[alice] = 1
+        alice.hand = [
+            Card(CardType.CARD_PLUS_4, None),
+            Card(CardType.CARD_9, CardColor.BLUE),
+        ]
+        hans.hand = [
+            Card(CardType.CARD_PLUS_4, None),
+            Card(CardType.CARD_PLUS_4, None),
+            Card(CardType.CARD_3, CardColor.GREEN),
+            Card(CardType.CARD_4, CardColor.GREEN),
+        ]
+
+        table.play(Card(CardType.CARD_PLUS_4, None), hans, chosen_color=CardColor.GREEN)
+        self.assertEqual(table.turn, alice)
+        self.assertEqual(table.pending_draw, 8)
+        self.assertEqual(table.get_skipped_turns(alice), 1)
+
+        # Alice counters with +4 -> Hans now faces +12, Alice still owes 1 skipped turn
+        table.play(Card(CardType.CARD_PLUS_4, None), alice, chosen_color=CardColor.GREEN)
+        self.assertEqual(table.turn, hans)
+        self.assertEqual(table.pending_draw, 12)
+        self.assertEqual(table.get_skipped_turns(alice), 1)
+
+        # Hans draws 12 (loses turn) -> set_next_turn consumes Alice's 1 skipped turn -> back to Hans
+        drawn = table.draw_card(hans)
+        self.assertEqual(len(drawn), 12)
+        self.assertEqual(table.pending_draw, 0)
+        self.assertEqual(table.get_skipped_turns(alice), 0)
+        self.assertEqual(table.turn, hans)
+
+    def test_queued_skip_targets_blocked_player_and_preserves_skipped_turns(self):
+        alice = Player("alice")
+        hans = Player("hans")
+        rules = {
+            'starting_cards': 2,
+            'card_stacking': True,
+            'skip_card_queuing': True,
+            'skip_multiple_turns': True,
+        }
+        table = Table([alice, hans], rules)
+        table.stack = [Card(CardType.CARD_5, CardColor.BLUE)]
+        table.turn_index = 1  # Hans's turn
+        table.skipped_turns[alice] = 1
+        alice.hand = [Card(CardType.CARD_1, CardColor.BLUE)]
+        hans.hand = [
+            Card(CardType.CARD_SKIP, CardColor.BLUE),
+            Card(CardType.CARD_SKIP, CardColor.RED),
+            Card(CardType.CARD_2, CardColor.RED),
+        ]
+
+        # Hans plays 2 stacked Skips -> queued skip goes to Alice instead of bouncing back to Hans
+        table.play(Card(CardType.CARD_SKIP, CardColor.BLUE), hans)
+        self.assertEqual(table.turn, alice)
+        self.assertEqual(table.pending_skips, 2)
+        self.assertEqual(table.get_skipped_turns(alice), 1)
+
+        # Alice accepts 2 skips -> serves 1 now, 1 new + 1 existing = 2 remaining skipped turns
+        table.pass_turn(alice)
+        self.assertEqual(table.pending_skips, 0)
+        self.assertEqual(table.get_skipped_turns(alice), 2)
+        self.assertEqual(table.turn, hans)
+
 
 class ProtocolTest(unittest.TestCase):
     def test_card_round_trip(self):
