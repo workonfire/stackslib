@@ -373,9 +373,10 @@ class AITest(unittest.TestCase):
         self.assertEqual(record.card_type, CardType.CARD_WILDCARD)
         self.assertEqual(record.chosen_color, CardColor.YELLOW)
 
-    def test_ai_prediction_and_rollout_match_queued_draw_on_skipped_player(self):
+    def test_ai_prediction_and_rollout_bypass_blocked_players_for_draw_and_skip(self):
         from stackslib.ai import _FastSimState, _predict_turn_outcome
 
+        # 1. 2-player queued draw when opponent is blocked -> skip consumed, penalty cancelled, extra turn
         alice = Player("alice", is_computer=False)
         hans = Player("hans", is_computer=True, ai_difficulty=AIDifficulty.HARD)
         rules = {
@@ -399,9 +400,9 @@ class AITest(unittest.TestCase):
 
         view = build_public_view(table, hans)
         next_idx, _, victim_idx, gets_extra = _predict_turn_outcome(view, CardType.CARD_PLUS_4, 2)
-        self.assertEqual(next_idx, 0)
-        self.assertEqual(victim_idx, 0)
-        self.assertFalse(gets_extra)
+        self.assertEqual(next_idx, 1)
+        self.assertIsNone(victim_idx)
+        self.assertTrue(gets_extra)
 
         sim = _FastSimState(
             hands=[
@@ -424,9 +425,109 @@ class AITest(unittest.TestCase):
             rules=rules,
         )
         sim.apply_play(0, CardColor.GREEN, random.Random(0))
-        self.assertEqual(sim.turn_index, 0)
-        self.assertEqual(sim.pending_draw, 8)
-        self.assertEqual(sim.skipped_turns[0], 1)
+        self.assertEqual(sim.turn_index, 1)
+        self.assertEqual(sim.pending_draw, 0)
+        self.assertIsNone(sim.pending_draw_type)
+        self.assertEqual(sim.skipped_turns[0], 0)
+
+        # 2. 3-player queued draw & queued skip bypass blocked middle player to player 2
+        p0 = Player("p0", is_computer=True, ai_difficulty=AIDifficulty.HARD)
+        p1 = Player("p1", is_computer=False)
+        p2 = Player("p2", is_computer=False)
+        table3 = Table([p0, p1, p2], rules)
+        table3.stack = [Card(CardType.CARD_5, CardColor.RED)]
+        table3.skipped_turns[p1] = 1
+        p0.hand = [
+            Card(CardType.CARD_PLUS_2, CardColor.RED),
+            Card(CardType.CARD_SKIP, CardColor.RED),
+            Card(CardType.CARD_1, CardColor.BLUE),
+        ]
+        p1.hand = [Card(CardType.CARD_2, CardColor.BLUE)]
+        p2.hand = [Card(CardType.CARD_3, CardColor.BLUE)]
+
+        view3 = build_public_view(table3, p0)
+        self.assertEqual(_predict_turn_outcome(view3, CardType.CARD_PLUS_2, 1), (2, 1, 2, False))
+        self.assertEqual(_predict_turn_outcome(view3, CardType.CARD_SKIP, 1), (2, 1, 2, False))
+
+        sim3_draw = _FastSimState(
+            hands=[
+                [(CardType.CARD_PLUS_2, CardColor.RED), (CardType.CARD_1, CardColor.BLUE)],
+                [(CardType.CARD_2, CardColor.BLUE)],
+                [(CardType.CARD_3, CardColor.BLUE)],
+            ],
+            top_type=CardType.CARD_5,
+            top_color=CardColor.RED,
+            turn_index=0,
+            direction=1,
+            pending_draw=0,
+            pending_draw_type=None,
+            pending_skips=0,
+            skipped_turns=[0, 1, 0],
+            has_drawn=False,
+            rules=rules,
+        )
+        sim3_draw.apply_play(0, None, random.Random(0))
+        self.assertEqual(sim3_draw.turn_index, 2)
+        self.assertEqual(sim3_draw.pending_draw, 2)
+        self.assertEqual(sim3_draw.skipped_turns[1], 0)
+
+        sim3_skip = _FastSimState(
+            hands=[
+                [(CardType.CARD_SKIP, CardColor.RED), (CardType.CARD_1, CardColor.BLUE)],
+                [(CardType.CARD_2, CardColor.BLUE)],
+                [(CardType.CARD_3, CardColor.BLUE)],
+            ],
+            top_type=CardType.CARD_5,
+            top_color=CardColor.RED,
+            turn_index=0,
+            direction=1,
+            pending_draw=0,
+            pending_draw_type=None,
+            pending_skips=0,
+            skipped_turns=[0, 1, 0],
+            has_drawn=False,
+            rules=rules,
+        )
+        sim3_skip.apply_play(0, None, random.Random(0))
+        self.assertEqual(sim3_skip.turn_index, 2)
+        self.assertEqual(sim3_skip.pending_skips, 1)
+        self.assertEqual(sim3_skip.skipped_turns[1], 0)
+
+        # 3. 3-player non-queued draw deals to unblocked player 2 (not blocked player 1)
+        rules_no_queue = {
+            'starting_cards': 2,
+            'draw_card_queuing': False,
+            'keep_turn_after_draw_penalty': False,
+            'skip_multiple_turns': True,
+        }
+        table3_nq = Table([p0, p1, p2], rules_no_queue)
+        table3_nq.stack = [Card(CardType.CARD_5, CardColor.RED)]
+        table3_nq.skipped_turns[p1] = 1
+        view3_nq = build_public_view(table3_nq, p0)
+        self.assertEqual(_predict_turn_outcome(view3_nq, CardType.CARD_PLUS_2, 1), (0, 1, 2, True))
+
+        sim3_nq = _FastSimState(
+            hands=[
+                [(CardType.CARD_PLUS_2, CardColor.RED), (CardType.CARD_1, CardColor.BLUE)],
+                [(CardType.CARD_2, CardColor.BLUE)],
+                [(CardType.CARD_3, CardColor.BLUE)],
+            ],
+            top_type=CardType.CARD_5,
+            top_color=CardColor.RED,
+            turn_index=0,
+            direction=1,
+            pending_draw=0,
+            pending_draw_type=None,
+            pending_skips=0,
+            skipped_turns=[0, 1, 0],
+            has_drawn=False,
+            rules=rules_no_queue,
+        )
+        sim3_nq.apply_play(0, None, random.Random(0))
+        self.assertEqual(sim3_nq.turn_index, 0)
+        self.assertEqual(sim3_nq.skipped_turns[1], 0)
+        self.assertEqual(sim3_nq._sim.totals[1], 1)
+        self.assertEqual(sim3_nq._sim.totals[2], 3)
 
     def test_ai_sampling_priors_match_official_uno_probabilities(self):
         sample_size = 54000

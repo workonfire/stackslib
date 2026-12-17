@@ -238,8 +238,8 @@ def _predict_turn_outcome(
 
     if card_type == CardType.CARD_SKIP:
         if rules.get('skip_card_queuing', False):
-            victim_idx = (idx + direction) % num_players
-            next_idx = victim_idx
+            next_idx = _advance_turn_index(idx, direction, skipped, num_players)
+            victim_idx = next_idx if next_idx != idx else None
         elif rules.get('skip_multiple_turns', False):
             victim_idx = (idx + direction) % num_players
             skipped[victim_idx] += cards_played
@@ -259,14 +259,16 @@ def _predict_turn_outcome(
         else:
             next_idx = idx
     elif card_type in DRAW_TYPES:
-        victim_idx = (idx + direction) % num_players
-        if rules.get('draw_card_queuing', False):
-            next_idx = victim_idx
-        elif not rules.get('keep_turn_after_draw_penalty', False):
-            temp_idx = (idx + direction) % num_players
-            next_idx = _advance_turn_index(temp_idx, direction, skipped, num_players)
+        target_idx = _advance_turn_index(idx, direction, skipped, num_players)
+        if target_idx == idx:
+            victim_idx = None
+            next_idx = idx
         else:
-            next_idx = _advance_turn_index(idx, direction, skipped, num_players)
+            victim_idx = target_idx
+            if rules.get('draw_card_queuing', False) or rules.get('keep_turn_after_draw_penalty', False):
+                next_idx = target_idx
+            else:
+                next_idx = _advance_turn_index(target_idx, direction, skipped, num_players)
     else:
         next_idx = _advance_turn_index(idx, direction, skipped, num_players)
 

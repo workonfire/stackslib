@@ -337,7 +337,7 @@ class HeuristicAI(AIStrategy):
 
             if view.pending_draw > 0:
                 score += 12.0 + 3.5 * total_draw
-            else:
+            elif victim_player is not None and victim_player.name != view.player_name:
                 queuing = bool(rules.get('draw_card_queuing', False))
                 skips_victim = not queuing and not rules.get('keep_turn_after_draw_penalty', False)
 
@@ -354,53 +354,66 @@ class HeuristicAI(AIStrategy):
                     queuing
                     and stack_draw
                     and cards_played > 1
-                    and victim_player is not None
-                    and victim_player.name != view.player_name
                     and victim_player.card_count >= 15
                 ):
                     score -= 20.0 * cards_played
 
-                if queuing and victim_player is not None and victim_player.name in beliefs:
+                if queuing and victim_player.name in beliefs:
                     counter_weight = beliefs[victim_player.name].type_weights[card.card_type]
                     belief_rel = min(1.0, 10.0 / max(victim_player.card_count, 1))
                     score += (1.0 - counter_weight) * (4.0 + 8.0 * victim_threat) * belief_rel
+            else:
+                score -= 6.0
 
         elif card.card_type == CardType.CARD_SKIP:
             if view.pending_skips > 0:
                 score += 10.0 + 4.0 * cards_played
             else:
                 skip_queuing = bool(rules.get('skip_card_queuing', False))
-                if rules.get('skip_multiple_players', False):
-                    if not gets_extra_turn and actual_next_player is not None:
-                        actual_next_threat = self._threat_level(actual_next_player.card_count)
-                        score += 18.0 * (normal_next_threat - actual_next_threat)
-                        if cards_played >= num_players:
-                            score -= 10.0
-                elif rules.get('skip_multiple_turns', False):
-                    if skip_queuing:
-                        score += (2.0 + 10.0 * normal_next_threat) * min(cards_played, 3)
-                    else:
-                        score += (5.0 + 16.0 * normal_next_threat) * cards_played
+                if skip_queuing and (victim_player is None or victim_player.name == view.player_name):
+                    score -= 4.0
                 else:
-                    score += 5.0 + 18.0 * normal_next_threat
+                    skip_target = (
+                        victim_player
+                        if skip_queuing and victim_player is not None
+                        else normal_next_opp
+                    )
+                    skip_target_threat = (
+                        self._threat_level(skip_target.card_count)
+                        if skip_target is not None and skip_target.name != view.player_name
+                        else 0.0
+                    )
+                    if rules.get('skip_multiple_players', False):
+                        if not gets_extra_turn and actual_next_player is not None:
+                            actual_next_threat = self._threat_level(actual_next_player.card_count)
+                            score += 18.0 * (skip_target_threat - actual_next_threat)
+                            if cards_played >= num_players:
+                                score -= 10.0
+                    elif rules.get('skip_multiple_turns', False):
+                        if skip_queuing:
+                            score += (2.0 + 10.0 * skip_target_threat) * min(cards_played, 3)
+                        else:
+                            score += (5.0 + 16.0 * skip_target_threat) * cards_played
+                    else:
+                        score += 5.0 + 18.0 * skip_target_threat
 
-                if (
-                    skip_queuing
-                    and _rem_t_count(_TID_SKIP) == 0
-                    and normal_next_threat < 0.5
-                    and rem_total > 1
-                ):
-                    score -= 6.0
+                    if (
+                        skip_queuing
+                        and _rem_t_count(_TID_SKIP) == 0
+                        and skip_target_threat < 0.5
+                        and rem_total > 1
+                    ):
+                        score -= 6.0
 
-                if (
-                    skip_queuing
-                    and rules.get('skip_multiple_turns', False)
-                    and cards_played > 1
-                    and normal_next_opp is not None
-                    and normal_next_opp.name != view.player_name
-                    and normal_next_opp.card_count >= 15
-                ):
-                    score -= 22.0 * cards_played
+                    if (
+                        skip_queuing
+                        and rules.get('skip_multiple_turns', False)
+                        and cards_played > 1
+                        and skip_target is not None
+                        and skip_target.name != view.player_name
+                        and skip_target.card_count >= 15
+                    ):
+                        score -= 22.0 * cards_played
 
         elif card.card_type == CardType.CARD_REVERSE:
             if num_players > 2 and actual_next_player is not None and normal_next_opp is not None:

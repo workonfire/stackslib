@@ -210,13 +210,6 @@ class Table:
         elif card.card_type == CardType.CARD_PLUS_4:
             draw_amount = 4
 
-        if draw_amount > 0:
-            if self.rules['draw_card_queuing']:
-                self.pending_draw += draw_amount
-                self.pending_draw_card_type = card.card_type
-            else:
-                self.deal_card(self.next_turn, draw_amount)
-
         stacked_cards: list[Card] = []
         if not stacking_active:
             if card.card_type in (CardType.CARD_PLUS_2, CardType.CARD_PLUS_4):
@@ -234,6 +227,11 @@ class Table:
                 for matching_card in matching_cards:
                     self.play(matching_card, player, stacking_active=True)
                     stacked_cards.append(matching_card)
+
+            total_draw = draw_amount * (1 + len(stacked_cards))
+            if total_draw > 0 and self.rules['draw_card_queuing']:
+                self.pending_draw += total_draw
+                self.pending_draw_card_type = card.card_type
 
             resolved_wild_color: Optional[CardColor] = None
             if card.is_wild:
@@ -292,12 +290,13 @@ class Table:
                 if len(self.players) > 2:
                     self.reverse_queue()
                     self.set_next_turn()
-            elif (
-                draw_amount > 0
-                and not self.rules['draw_card_queuing']
-                and not self.rules['keep_turn_after_draw_penalty']
-            ):
-                self.skip_next_player()
+            elif total_draw > 0 and not self.rules['draw_card_queuing']:
+                previous_turn_index = self.turn_index
+                self.set_next_turn()
+                if self.turn_index != previous_turn_index:
+                    self.deal_card(self.turn, total_draw)
+                    if not self.rules['keep_turn_after_draw_penalty']:
+                        self.set_next_turn()
             else:
                 self.set_next_turn()
 
@@ -449,9 +448,13 @@ class Table:
         return skipped
 
     def set_next_turn(self):
+        previous_turn_index = self.turn_index
         self.turn_index = (self.turn_index + self.direction) % len(self.players)
-        if self.pending_draw == 0 and self.pending_skips == 0:
-            self._consume_skipped_turns()
+        self._consume_skipped_turns()
+        if self.turn_index == previous_turn_index:
+            self.pending_draw = 0
+            self.pending_draw_card_type = None
+            self.pending_skips = 0
         self.has_drawn_this_turn = False
 
     def reverse_queue(self):

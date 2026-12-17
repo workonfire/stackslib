@@ -242,14 +242,18 @@ class _CompactSimState:
 
     def _set_next_turn(self) -> None:
         n = self.num_players
+        prev_idx = self.turn_index
         self.turn_index = (self.turn_index + self.direction) % n
-        if self.pending_draw == 0 and self.pending_skips == 0:
-            skipped = self.skipped_turns
-            guard = 0
-            while skipped[self.turn_index] > 0 and guard < 100:
-                skipped[self.turn_index] -= 1
-                self.turn_index = (self.turn_index + self.direction) % n
-                guard += 1
+        skipped = self.skipped_turns
+        guard = 0
+        while skipped[self.turn_index] > 0 and guard < 100:
+            skipped[self.turn_index] -= 1
+            self.turn_index = (self.turn_index + self.direction) % n
+            guard += 1
+        if self.turn_index == prev_idx:
+            self.pending_draw = 0
+            self.pending_draw_type = -1
+            self.pending_skips = 0
         self.has_drawn = False
 
     def _skip_players(self, count: int) -> None:
@@ -396,13 +400,9 @@ class _CompactSimState:
         elif tid == _TID_PLUS_4:
             draw_amount = 4 * total_played
 
-        if draw_amount > 0:
-            if self.draw_queuing:
-                self.pending_draw += draw_amount
-                self.pending_draw_type = tid
-            else:
-                next_idx = (p_idx + self.direction) % n
-                self._draw_random(next_idx, draw_amount, rng)
+        if draw_amount > 0 and self.draw_queuing:
+            self.pending_draw += draw_amount
+            self.pending_draw_type = tid
 
         if self.totals[p_idx] <= 0:
             self.winner = p_idx
@@ -425,8 +425,12 @@ class _CompactSimState:
             if n > 2:
                 self.direction = -self.direction
                 self._set_next_turn()
-        elif draw_amount > 0 and not self.draw_queuing and not self.keep_turn_after_draw:
-            self._skip_players(1)
+        elif draw_amount > 0 and not self.draw_queuing:
+            self._set_next_turn()
+            if self.turn_index != p_idx:
+                self._draw_random(self.turn_index, draw_amount, rng)
+                if not self.keep_turn_after_draw:
+                    self._set_next_turn()
         else:
             self._set_next_turn()
 
