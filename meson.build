@@ -1,6 +1,6 @@
 project(
   'stackslib',
-  version: '1.2.1',
+  version: '1.2.2',
   license: 'GPL-3.0-or-later',
   meson_version: '>=1.1.0',
 )

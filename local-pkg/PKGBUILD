@@ -5,7 +5,7 @@
 
 _pkgname=stackslib
 pkgname=python-stackslib
-pkgver=1.2.1.local
+pkgver=1.2.2.local
 pkgrel=1
 pkgdesc="UNO card game engine and multiplayer server (local test build)"
 arch=('any')
