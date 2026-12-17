@@ -71,7 +71,7 @@ python scripts/benchmark_ai.py --games 200
 | Rule | Type | Default | Description |
 | --- | --- | --- | --- |
 | `starting_cards` | `int` (`>= 2`) | `7` | Number of cards dealt to each player at the start of a game. |
-| `card_stacking` | `bool` | `true` | Automatically stack cards of the same type from your hand in one turn (excluding wild and draw cards). |
+| `card_stacking` | `bool` | `true` | Automatically stack cards of the same type from your hand in one turn (excluding draw cards). |
 | `draw_card_stacking` | `bool` | `false` | Automatically stack `+2` cards with `+2` cards and `+4` cards with `+4` cards from your hand in one turn. |
 | `draw_card_queuing` | `bool` | `false` | Queue `+2` onto `+2` and `+4` onto `+4` across consecutive players, accumulating the draw penalty until a player draws it. |
 | `draw_until_playable` | `bool` | `true` | Allow drawing one card at a time until a playable card is obtained. When `false`, at most one card can be drawn per turn (auto-advancing if still unplayable). |

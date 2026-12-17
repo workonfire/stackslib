@@ -409,6 +409,95 @@ class GameEngineTest(unittest.TestCase):
         self.assertEqual(event.type, GameEventType.NO_EVENT)
         self.assertEqual(alice.hand, [Card(CardType.CARD_5, CardColor.GREEN)])
 
+    def test_wildcard_stacking_enabled_and_disabled(self):
+        alice = Player("alice")
+        bob = Player("bob")
+
+        table_enabled = Table([alice, bob], {
+            'starting_cards': 2,
+            'card_stacking': True,
+            'draw_card_stacking': False,
+        })
+        table_enabled.stack = [Card(CardType.CARD_5, CardColor.RED)]
+        alice.hand = [
+            Card(CardType.CARD_WILDCARD, None),
+            Card(CardType.CARD_WILDCARD, None),
+            Card(CardType.CARD_PLUS_4, None),
+            Card(CardType.CARD_9, CardColor.GREEN),
+        ]
+        event = table_enabled.play(Card(CardType.CARD_WILDCARD, None), alice)
+        self.assertEqual(event.type, GameEventType.AWAIT_COLOR_INPUT)
+        self.assertEqual(event.payload['stacked_cards'], [Card(CardType.CARD_WILDCARD, None)])
+        self.assertEqual(
+            alice.hand,
+            [Card(CardType.CARD_PLUS_4, None), Card(CardType.CARD_9, CardColor.GREEN)],
+        )
+        self.assertEqual(table_enabled.history[-1].stacked_count, 1)
+
+        table_enabled.turn_index = 0
+        alice.hand = [
+            Card(CardType.CARD_WILDCARD, None),
+            Card(CardType.CARD_WILDCARD, None),
+            Card(CardType.CARD_WILDCARD, None),
+            Card(CardType.CARD_1, CardColor.BLUE),
+        ]
+        event = table_enabled.play(
+            Card(CardType.CARD_WILDCARD, None),
+            alice,
+            chosen_color=CardColor.BLUE,
+        )
+        self.assertEqual(event.type, GameEventType.COLOR_CHANGED)
+        self.assertEqual(event.payload['new_color'], CardColor.BLUE)
+        self.assertEqual(
+            event.payload['stacked_cards'],
+            [Card(CardType.CARD_WILDCARD, None), Card(CardType.CARD_WILDCARD, None)],
+        )
+        self.assertEqual(table_enabled.last_played_card, Card(CardType.CARD_WILDCARD, CardColor.BLUE))
+        self.assertEqual(alice.hand, [Card(CardType.CARD_1, CardColor.BLUE)])
+        self.assertEqual(table_enabled.history[-1].stacked_count, 2)
+
+        bot = Player("Computer")
+        table_bot = Table([bot, bob], {
+            'starting_cards': 2,
+            'card_stacking': True,
+            'draw_card_stacking': False,
+        })
+        table_bot.stack = [Card(CardType.CARD_5, CardColor.RED)]
+        bot.hand = [
+            Card(CardType.CARD_WILDCARD, None),
+            Card(CardType.CARD_WILDCARD, None),
+            Card(CardType.CARD_9, CardColor.GREEN),
+        ]
+        event = table_bot.play(Card(CardType.CARD_WILDCARD, None), bot)
+        self.assertEqual(event.type, GameEventType.COLOR_CHANGED)
+        self.assertEqual(event.payload['new_color'], CardColor.GREEN)
+        self.assertEqual(event.payload['stacked_cards'], [Card(CardType.CARD_WILDCARD, None)])
+        self.assertEqual(table_bot.last_played_card, Card(CardType.CARD_WILDCARD, CardColor.GREEN))
+        self.assertEqual(bot.hand, [Card(CardType.CARD_9, CardColor.GREEN)])
+
+        table_disabled = Table([alice, bob], {
+            'starting_cards': 2,
+            'card_stacking': False,
+            'draw_card_stacking': True,
+        })
+        table_disabled.stack = [Card(CardType.CARD_5, CardColor.RED)]
+        alice.hand = [
+            Card(CardType.CARD_WILDCARD, None),
+            Card(CardType.CARD_WILDCARD, None),
+            Card(CardType.CARD_9, CardColor.YELLOW),
+        ]
+        event = table_disabled.play(
+            Card(CardType.CARD_WILDCARD, None),
+            alice,
+            chosen_color=CardColor.YELLOW,
+        )
+        self.assertEqual(event.type, GameEventType.COLOR_CHANGED)
+        self.assertNotIn('stacked_cards', event.payload)
+        self.assertEqual(
+            alice.hand,
+            [Card(CardType.CARD_WILDCARD, None), Card(CardType.CARD_9, CardColor.YELLOW)],
+        )
+
     def test_draw_card_stacking_disabled_does_not_stack_plus_2_or_plus_4(self):
         alice = Player("alice")
         bob = Player("bob")

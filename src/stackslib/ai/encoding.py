@@ -176,7 +176,7 @@ class _HandSummary:
         tid = _TYPE_TO_ID[card.card_type]  # type: ignore[index]
         if tid >= _NUM_COLORED_TYPES:
             cid = tid + _WILD_CID_OFFSET
-            should_stack = stack_draw and tid == _TID_PLUS_4
+            should_stack = stack_draw if tid == _TID_PLUS_4 else stack_regular
             if should_stack:
                 cards_played = self.t_counts[tid]
                 removed_tid = tid

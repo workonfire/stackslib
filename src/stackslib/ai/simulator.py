@@ -154,7 +154,7 @@ class _CompactSimState:
         stack_regular = bool(rules.get('card_stacking', False))
         stack_draw = bool(rules.get('draw_card_stacking', False))
         stackable_type = tuple(
-            (stack_draw if tid in (_TID_PLUS_2, _TID_PLUS_4) else (stack_regular if tid < _NUM_COLORED_TYPES else False))
+            (stack_draw if tid in (_TID_PLUS_2, _TID_PLUS_4) else stack_regular)
             for tid in range(_NUM_CARD_TYPES)
         )
         return cls(
@@ -488,7 +488,7 @@ class _CompactSimState:
                 s += 2.0 + 1.8 * (cc_n if cc_n < 6 else 6)
 
             if hand_len - stack_n == 1:
-                if wild_count > (1 if cid >= _NUM_COLORED_CIDS else 0):
+                if wild_count > (stack_n if cid >= _NUM_COLORED_CIDS else 0):
                     s += 10.0
 
             s += 0.8 * rand() - 0.4

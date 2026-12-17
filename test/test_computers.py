@@ -240,6 +240,49 @@ class MultiplayerComputerTest(unittest.TestCase):
         self.assertIn('STACKING_ACTIVE', event_types)
         self.assertIn('COLOR_CHANGED', event_types)
 
+    def test_wildcard_stacking_emits_stacking_and_color_events(self):
+        rules = {
+            'starting_cards': 3,
+            'card_stacking': True,
+            'draw_card_stacking': False,
+        }
+        server = UnoServer(rules, computer_turn_delay=0)
+        room = Room("test", server.rules.copy())
+        alice_socket = RecordingWebSocket()
+        alice = room.add_player("alice", alice_socket)
+        bot = room.add_computer()
+
+        room.game = Game([alice, bot], rules)
+        room.game.stack = [Card(CardType.CARD_5, CardColor.RED)]
+        alice.hand = [
+            Card(CardType.CARD_WILDCARD, None),
+            Card(CardType.CARD_WILDCARD, None),
+            Card(CardType.CARD_1, CardColor.BLUE),
+        ]
+        bot.hand = [
+            Card(CardType.CARD_WILDCARD, None),
+            Card(CardType.CARD_WILDCARD, None),
+            Card(CardType.CARD_9, CardColor.GREEN),
+        ]
+
+        asyncio.run(server._handle_message(
+            room,
+            alice,
+            '{"action": "play", "card": {"type": "CARD_WILDCARD", "color": null}, "color": "BLUE"}',
+        ))
+
+        self.assertEqual(alice.hand, [Card(CardType.CARD_1, CardColor.BLUE)])
+        self.assertEqual(bot.hand, [Card(CardType.CARD_9, CardColor.GREEN)])
+        self.assertEqual(room.game.last_played_card, Card(CardType.CARD_WILDCARD, CardColor.GREEN))
+        self.assertEqual(room.game.turn, alice)
+        event_types = [
+            msg['event']['type']
+            for msg in alice_socket.messages
+            if msg.get('type') == 'event'
+        ]
+        self.assertEqual(event_types.count('STACKING_ACTIVE'), 2)
+        self.assertEqual(event_types.count('COLOR_CHANGED'), 2)
+
     def test_computer_wildcard_preserves_type_and_chosen_color(self):
         rules = {'starting_cards': 3, 'card_stacking': False}
         server = UnoServer(rules)

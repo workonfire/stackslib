@@ -526,7 +526,7 @@ class AITest(unittest.TestCase):
             self.assertLess(elapsed, 1.0)
 
     def test_compact_sim_state_eval_does_not_saturate_on_large_hands(self):
-        from stackslib.ai import _CompactSimState, _HandSummary, _NUM_CARD_TYPES, _NUM_COLORED_TYPES, _TID_PLUS_2, _TID_PLUS_4
+        from stackslib.ai import _CompactSimState, _HandSummary, _NUM_CARD_TYPES, _TID_PLUS_2, _TID_PLUS_4
 
         random.seed(55)
         rules = {'starting_cards': 500, 'card_stacking': True, 'draw_card_stacking': False}
@@ -534,7 +534,7 @@ class AITest(unittest.TestCase):
         table = Table(players, rules)
 
         stackable_type = tuple(
-            (False if tid in (_TID_PLUS_2, _TID_PLUS_4) else (tid < _NUM_COLORED_TYPES))
+            (False if tid in (_TID_PLUS_2, _TID_PLUS_4) else True)
             for tid in range(_NUM_CARD_TYPES)
         )
 
@@ -578,6 +578,84 @@ class AITest(unittest.TestCase):
         val_wild = MonteCarloAI._evaluate_compact_state(make_sim(hand_b), 0)
         self.assertGreater(val_dump, val_wild)
         self.assertLess(val_dump, 0.95)
+
+    def test_ai_and_simulator_stack_wildcards_under_card_stacking(self):
+        from stackslib.ai import _CompactSimState
+        from stackslib.ai.encoding import _CID_WILDCARD, _TID_WILDCARD
+        from stackslib.ai.heuristic import _IMMEDIATE_WIN_SCORE
+
+        bot = Player("bot", is_computer=True)
+        opp = Player("opp")
+        rules_on = {'starting_cards': 2, 'card_stacking': True, 'draw_card_stacking': False}
+        rules_off = {'starting_cards': 2, 'card_stacking': False, 'draw_card_stacking': True}
+        table_on = Table([bot, opp], rules_on)
+        table_on.stack = [Card(CardType.CARD_5, CardColor.RED)]
+        bot.hand = [
+            Card(CardType.CARD_WILDCARD, None),
+            Card(CardType.CARD_WILDCARD, None),
+        ]
+        opp.hand = [Card(CardType.CARD_1, CardColor.BLUE)]
+
+        view_on = build_public_view(table_on, bot)
+        heur = HeuristicAI(rng=random.Random(1))
+        self.assertEqual(
+            heur.score_decision(view_on, Card(CardType.CARD_WILDCARD, None), CardColor.RED),
+            _IMMEDIATE_WIN_SCORE,
+        )
+
+        table_off = Table([bot, opp], rules_off)
+        table_off.stack = [Card(CardType.CARD_5, CardColor.RED)]
+        bot.hand = [
+            Card(CardType.CARD_WILDCARD, None),
+            Card(CardType.CARD_WILDCARD, None),
+        ]
+        view_off = build_public_view(table_off, bot)
+        self.assertLess(
+            heur.score_decision(view_off, Card(CardType.CARD_WILDCARD, None), CardColor.RED),
+            _IMMEDIATE_WIN_SCORE,
+        )
+
+        sim_on = _CompactSimState.from_sim_hands(
+            hands=[
+                [(CardType.CARD_WILDCARD, None), (CardType.CARD_WILDCARD, None)],
+                [(CardType.CARD_1, CardColor.BLUE)],
+            ],
+            top_type=CardType.CARD_5,
+            top_color=CardColor.RED,
+            turn_index=0,
+            direction=1,
+            pending_draw=0,
+            pending_draw_type=None,
+            pending_skips=0,
+            skipped_turns=[0, 0],
+            has_drawn=False,
+            rules=rules_on,
+        )
+        self.assertTrue(sim_on.stackable_type[_TID_WILDCARD])
+        sim_on.apply_play(_CID_WILDCARD, 0, random.Random(1))
+        self.assertEqual(sim_on.totals[0], 0)
+        self.assertEqual(sim_on.winner, 0)
+
+        sim_off = _CompactSimState.from_sim_hands(
+            hands=[
+                [(CardType.CARD_WILDCARD, None), (CardType.CARD_WILDCARD, None)],
+                [(CardType.CARD_1, CardColor.BLUE)],
+            ],
+            top_type=CardType.CARD_5,
+            top_color=CardColor.RED,
+            turn_index=0,
+            direction=1,
+            pending_draw=0,
+            pending_draw_type=None,
+            pending_skips=0,
+            skipped_turns=[0, 0],
+            has_drawn=False,
+            rules=rules_off,
+        )
+        self.assertFalse(sim_off.stackable_type[_TID_WILDCARD])
+        sim_off.apply_play(_CID_WILDCARD, 0, random.Random(1))
+        self.assertEqual(sim_off.totals[0], 1)
+        self.assertEqual(sim_off.winner, -1)
 
 
 if __name__ == '__main__':

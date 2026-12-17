@@ -165,11 +165,11 @@ def build_public_view(table: 'Table', player: Optional['Player'] = None) -> Publ
 
 
 def _should_stack_type(card_type: Optional[CardType], rules: dict[str, Any]) -> bool:
+    if card_type is None:
+        return False
     if card_type in DRAW_TYPES:
         return bool(rules.get('draw_card_stacking', False))
-    if card_type not in WILD_TYPES:
-        return bool(rules.get('card_stacking', False))
-    return False
+    return bool(rules.get('card_stacking', False))
 
 
 def _simulate_play_hand_and_top(

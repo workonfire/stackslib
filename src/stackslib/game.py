@@ -221,7 +221,7 @@ class Table:
         if not stacking_active:
             if card.card_type in (CardType.CARD_PLUS_2, CardType.CARD_PLUS_4):
                 should_stack = self.rules['draw_card_stacking']
-            elif not card.is_wild:
+            elif card.card_type is not None:
                 should_stack = self.rules['card_stacking']
             else:
                 should_stack = False

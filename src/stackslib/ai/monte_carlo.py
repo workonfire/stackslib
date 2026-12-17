@@ -8,7 +8,6 @@ from stackslib.ai.beliefs import BeliefTracker, OpponentBelief, _sample_compact_
 from stackslib.ai.encoding import (
     _COLOR_TO_ID,
     _NUM_CARD_TYPES,
-    _NUM_COLORED_TYPES,
     _TID_PLUS_2,
     _TID_PLUS_4,
     _TID_WILDCARD,
@@ -99,7 +98,7 @@ class MonteCarloAI(AIStrategy):
         stack_regular = bool(rules.get('card_stacking', False))
         stack_draw = bool(rules.get('draw_card_stacking', False))
         stackable_type = tuple(
-            (stack_draw if tid in (_TID_PLUS_2, _TID_PLUS_4) else (stack_regular if tid < _NUM_COLORED_TYPES else False))
+            (stack_draw if tid in (_TID_PLUS_2, _TID_PLUS_4) else stack_regular)
             for tid in range(_NUM_CARD_TYPES)
         )
         draw_queuing = bool(rules.get('draw_card_queuing', False))
