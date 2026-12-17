@@ -442,6 +442,143 @@ class AITest(unittest.TestCase):
             self.assertAlmostEqual(belief_counts[card_type] / sample_size, expected_prob, delta=0.004)
             self.assertAlmostEqual(sim_counts[card_type] / sample_size, expected_prob, delta=0.004)
 
+    def test_large_hand_stacking_dumps_cards_instead_of_playing_wildcard(self):
+        rng = random.Random(2026)
+        rules = {
+            'starting_cards': 500,
+            'card_stacking': True,
+            'draw_card_stacking': False,
+        }
+        players = [
+            Player(f"bot_{i}", is_computer=True, ai_difficulty=AIDifficulty.HARD)
+            for i in range(4)
+        ]
+        # Deterministic 500-card hands
+        random.seed(2026)
+        table = Table(players, rules)
+        table.stack = [Card(CardType.CARD_5, CardColor.RED)]
+
+        view = build_public_view(table, players[0])
+
+        med_decision = HeuristicAI(rng=random.Random(1)).choose_play(view)
+        self.assertNotEqual(med_decision.card.card_type, CardType.CARD_WILDCARD)
+        med_same_type = sum(1 for c in players[0].hand if c.card_type == med_decision.card.card_type)
+        self.assertGreaterEqual(med_same_type, 10)
+
+        hard_decision = MonteCarloAI(rng=rng).choose_play(view)
+        self.assertNotEqual(hard_decision.card.card_type, CardType.CARD_WILDCARD)
+        hard_same_type = sum(1 for c in players[0].hand if c.card_type == hard_decision.card.card_type)
+        self.assertGreaterEqual(hard_same_type, 10)
+
+        # Also verify when +4 is absent so WILDCARD is the only wild option
+        players[0].hand = [c for c in players[0].hand if c.card_type != CardType.CARD_PLUS_4]
+        view_no_p4 = build_public_view(table, players[0])
+        hard_no_p4 = MonteCarloAI(rng=random.Random(99)).choose_play(view_no_p4)
+        self.assertNotEqual(hard_no_p4.card.card_type, CardType.CARD_WILDCARD)
+
+    def test_hand_summary_predict_play_matches_simulate_play(self):
+        from stackslib.ai import _HandSummary, _simulate_play_hand_and_top, ALL_COLORS
+
+        random.seed(77)
+        bot = Player("bot", is_computer=True)
+        opp = Player("opp")
+        for stack_reg in (False, True):
+            for stack_draw in (False, True):
+                rules = {'starting_cards': 40, 'card_stacking': stack_reg, 'draw_card_stacking': stack_draw}
+                table = Table([bot, opp], rules)
+                summary = _HandSummary.from_cards(bot.hand)
+                seen = set()
+                for card in bot.hand:
+                    key = (card.card_type, card.color)
+                    if key in seen:
+                        continue
+                    seen.add(key)
+                    chosen = CardColor.GREEN if card.is_wild else None
+                    rem, played, top_t, top_c = _simulate_play_hand_and_top(
+                        bot.hand, card, rules, chosen_color=chosen
+                    )
+                    p_played, p_tid, p_col, _, _ = summary.predict_play(
+                        card, stack_reg, stack_draw, chosen
+                    )
+                    self.assertEqual(p_played, played)
+                    self.assertEqual(len(bot.hand) - p_played, len(rem))
+                    if top_c is not None:
+                        self.assertEqual(ALL_COLORS[p_col], top_c)
+
+    def test_large_hand_hard_ai_performance_and_non_saturation(self):
+        import time
+
+        random.seed(123)
+        for card_stacking in (True, False):
+            rules = {'starting_cards': 500, 'card_stacking': card_stacking}
+            players = [Player(f"bot_{i}", is_computer=True, ai_difficulty="hard") for i in range(4)]
+            table = Table(players, rules)
+            table.stack = [Card(CardType.CARD_5, CardColor.RED)]
+
+            view = build_public_view(table, players[0])
+            strategy = MonteCarloAI(rng=random.Random(42))
+            t0 = time.perf_counter()
+            decision = strategy.choose_play(view)
+            elapsed = time.perf_counter() - t0
+
+            self.assertIn(decision.card, view.playable_cards)
+            # Previously >12s without stacking; now should complete well under 1s even on slow CI
+            self.assertLess(elapsed, 1.0)
+
+    def test_compact_sim_state_eval_does_not_saturate_on_large_hands(self):
+        from stackslib.ai import _CompactSimState, _HandSummary, _NUM_CARD_TYPES, _NUM_COLORED_TYPES, _TID_PLUS_2, _TID_PLUS_4
+
+        random.seed(55)
+        rules = {'starting_cards': 500, 'card_stacking': True, 'draw_card_stacking': False}
+        players = [Player("bot", is_computer=True), Player("opp")]
+        table = Table(players, rules)
+
+        stackable_type = tuple(
+            (False if tid in (_TID_PLUS_2, _TID_PLUS_4) else (tid < _NUM_COLORED_TYPES))
+            for tid in range(_NUM_CARD_TYPES)
+        )
+
+        # Build two states: state_dump has dumped 40 cards of type 5; state_wild dumped 1 wildcard
+        hand_a = [c for c in players[0].hand if c.card_type != CardType.CARD_5]
+        hand_b = list(players[0].hand)
+        for i, c in enumerate(hand_b):
+            if c.card_type == CardType.CARD_WILDCARD:
+                hand_b.pop(i)
+                break
+
+        def make_sim(bot_hand):
+            s_bot = _HandSummary.from_cards(bot_hand)
+            s_opp = _HandSummary.from_cards(players[1].hand)
+            return _CompactSimState(
+                counts=[s_bot.counts.copy(), s_opp.counts.copy()],
+                t_counts=[s_bot.t_counts.copy(), s_opp.t_counts.copy()],
+                c_counts=[s_bot.c_counts.copy(), s_opp.c_counts.copy()],
+                totals=[s_bot.total, s_opp.total],
+                top_type=0,
+                top_color=0,
+                turn_index=1,
+                direction=1,
+                pending_draw=0,
+                pending_draw_type=-1,
+                pending_skips=0,
+                skipped_turns=[0, 0],
+                has_drawn=False,
+                stack_regular=True,
+                stack_draw=False,
+                stackable_type=stackable_type,
+                draw_queuing=False,
+                draw_until_playable=True,
+                keep_turn_after_draw=False,
+                skip_queuing=False,
+                skip_multi_turns=False,
+                skip_multi_players=False,
+            )
+
+        val_dump = MonteCarloAI._evaluate_compact_state(make_sim(hand_a), 0)
+        val_wild = MonteCarloAI._evaluate_compact_state(make_sim(hand_b), 0)
+        self.assertGreater(val_dump, val_wild)
+        self.assertLess(val_dump, 0.95)
+
 
 if __name__ == '__main__':
     unittest.main()
