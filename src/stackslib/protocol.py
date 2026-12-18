@@ -1,5 +1,6 @@
 from typing import Any
 
+from stackslib import __version__
 from stackslib.enums import CardColor, CardType, GameEventType
 from stackslib.game import Card, Game, GameEvent, Player
 
@@ -71,19 +72,30 @@ def game_view_for_player(game: Game, player: Player) -> dict[str, Any]:
     }
 
 
-def lobby_view(room_name: str, players: list[Player], rules: dict[str, Any] | None = None) -> dict[str, Any]:
+def lobby_view(
+    room_name: str,
+    players: list[Player],
+    rules: dict[str, Any] | None = None,
+    server_version: str = __version__,
+) -> dict[str, Any]:
     return {
         'type': 'lobby',
         'room': room_name,
         'players': [player_public_view(player) for player in players],
         'rules': rules or {},
+        'server_version': server_version,
     }
 
 
-def state_message(game: Game, player: Player) -> dict[str, Any]:
+def state_message(
+    game: Game,
+    player: Player,
+    server_version: str = __version__,
+) -> dict[str, Any]:
     return {
         'type': 'state',
         'state': game_view_for_player(game, player),
+        'server_version': server_version,
     }
 
 

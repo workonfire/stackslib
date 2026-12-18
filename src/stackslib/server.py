@@ -5,6 +5,7 @@ import logging
 from dataclasses import dataclass, field
 from typing import Any
 
+from stackslib import __version__
 from stackslib.ai import AIDecision, parse_ai_difficulty
 from stackslib.enums import AIDifficulty, CardColor, GameEventType
 from stackslib.exceptions import (
@@ -143,6 +144,7 @@ class UnoServer:
         self.rooms: dict[str, Room] = {}
         self.default_rules = normalize_rules(rules)
         self.computer_turn_delay = computer_turn_delay
+        self.version = __version__
 
     @property
     def rules(self) -> dict[str, Any]:
@@ -328,7 +330,6 @@ class UnoServer:
 
         room.game = Game(list(room.players.values()), room.rules.copy())
         await self._broadcast_room(room, info_message("Game started."))
-        await self._broadcast_room(room, info_message("Use /chat <message> to chat during the game."))
         await self._broadcast_room_state(room)
         await self._run_computer_turns(room)
 
@@ -554,11 +555,19 @@ class UnoServer:
 
     async def _broadcast_room_state(self, room: Room) -> None:
         if room.game is None:
-            await self._broadcast_room(room, lobby_view(room.name, list(room.players.values()), room.rules.copy()))
+            await self._broadcast_room(
+                room,
+                lobby_view(
+                    room.name,
+                    list(room.players.values()),
+                    room.rules.copy(),
+                    server_version=self.version,
+                ),
+            )
             return
         for player_name, websocket in list(room.connections.items()):
             player = room.players[player_name]
-            await self._send(websocket, state_message(room.game, player))
+            await self._send(websocket, state_message(room.game, player, server_version=self.version))
 
     async def _remove_players_from_game(self, room: Room, players: list[Player]) -> None:
         if room.game is None:
@@ -625,7 +634,7 @@ async def serve(host: str = '127.0.0.1', port: int = 8765, rules: dict[str, Any]
 
     server = UnoServer(rules)
     async with websockets.serve(server.handler, host, port):
-        logging.info("stackslib server listening on ws://%s:%s", host, port)
+        logging.info("stackslib %s server listening on ws://%s:%s", server.version, host, port)
         await asyncio.Future()
 
 

@@ -8,8 +8,15 @@ from contextlib import redirect_stderr
 from pathlib import Path
 from unittest.mock import patch
 
+from stackslib import __version__
 from stackslib.game import *
-from stackslib.protocol import card_from_dict, card_to_dict, game_view_for_player, lobby_view
+from stackslib.protocol import (
+    card_from_dict,
+    card_to_dict,
+    game_view_for_player,
+    lobby_view,
+    state_message,
+)
 from stackslib.rules import DEFAULT_RULES, load_rules, normalize_rules
 from stackslib.server import Room, UnoServer, main
 
@@ -1499,6 +1506,15 @@ class ProtocolTest(unittest.TestCase):
         view = lobby_view("test", [Player("alice")], rules)
 
         self.assertEqual(view['rules'], rules)
+        self.assertEqual(view['server_version'], __version__)
+
+    def test_state_message_includes_server_version(self):
+        alice = Player("alice")
+        bob = Player("bob")
+        game = Game([alice, bob], {'starting_cards': 3, 'card_stacking': False})
+
+        state_msg = state_message(game, alice)
+        self.assertEqual(state_msg['server_version'], __version__)
 
 
 class ServerTest(unittest.TestCase):
@@ -1579,15 +1595,6 @@ class ServerTest(unittest.TestCase):
         room.connections = {alice.name: alice_socket, bob.name: bob_socket}
 
         asyncio.run(server._start_game(room))
-
-        self.assertEqual(
-            alice_socket.messages[1],
-            {'type': 'info', 'message': 'Use /chat <message> to chat during the game.'},
-        )
-        self.assertEqual(
-            bob_socket.messages[1],
-            {'type': 'info', 'message': 'Use /chat <message> to chat during the game.'},
-        )
 
     def test_chat_broadcasts_to_every_connected_player(self):
         rules = {'starting_cards': 3, 'card_stacking': False}
@@ -2039,6 +2046,35 @@ class ServerTest(unittest.TestCase):
             bob_socket.messages[1],
             {'type': 'info', 'message': 'Game ended because fewer than two players remain.'},
         )
+
+    def test_room_lobby_and_state_broadcasts_include_server_version(self):
+        rules = {'starting_cards': 3, 'card_stacking': False}
+        server = UnoServer(rules)
+        self.assertEqual(server.version, __version__)
+        self.assertNotEqual(server.version, 'unknown')
+
+        ws = ServerRecordingWebSocket([
+            json.dumps({'action': 'join', 'room': 'ver-room', 'name': 'alice'}),
+        ])
+        asyncio.run(server.handler(ws))
+
+        lobby_msgs = [msg for msg in ws.messages if msg.get('type') == 'lobby']
+        self.assertTrue(lobby_msgs)
+        self.assertEqual(lobby_msgs[0]['server_version'], __version__)
+
+        room = Room("test", server.rules.copy())
+        alice = Player("alice")
+        bob = Player("bob")
+        alice_socket = ServerRecordingWebSocket()
+        bob_socket = ServerRecordingWebSocket()
+        room.players = {alice.name: alice, bob.name: bob}
+        room.connections = {alice.name: alice_socket, bob.name: bob_socket}
+
+        asyncio.run(server._start_game(room))
+
+        state_msgs = [msg for msg in alice_socket.messages if msg.get('type') == 'state']
+        self.assertTrue(state_msgs)
+        self.assertEqual(state_msgs[-1]['server_version'], __version__)
 
 
 if __name__ == '__main__':
