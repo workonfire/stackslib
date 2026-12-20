@@ -178,6 +178,8 @@ class UnoServer:
                 room = existing_room
 
             player = room.add_player(player_name, websocket)
+            if room.finished:
+                room.game = None
             logging.info("%s joined room %s", player.name, room.name)
             await self._broadcast_room(room, info_message(f"{player.name} joined {room.name}."))
             await self._broadcast_room_state(room)
@@ -195,8 +197,11 @@ class UnoServer:
                 if removed_players:
                     for removed_player in removed_players:
                         await self._announce_player_left(room, removed_player)
-                    await self._remove_players_from_game(room, removed_players)
-                await self._broadcast_room_state(room)
+                    if room.finished:
+                        room.game = None
+                    else:
+                        await self._remove_players_from_game(room, removed_players)
+                    await self._broadcast_room_state(room)
                 if not room.connections:
                     self.rooms.pop(room.name, None)
 
@@ -554,7 +559,7 @@ class UnoServer:
         return room.game
 
     async def _broadcast_room_state(self, room: Room) -> None:
-        if room.game is None:
+        if room.game is None or not room.game.players:
             await self._broadcast_room(
                 room,
                 lobby_view(
@@ -566,7 +571,9 @@ class UnoServer:
             )
             return
         for player_name, websocket in list(room.connections.items()):
-            player = room.players[player_name]
+            player = room.players.get(player_name)
+            if player is None:
+                continue
             await self._send(websocket, state_message(room.game, player, server_version=self.version))
 
     async def _remove_players_from_game(self, room: Room, players: list[Player]) -> None:

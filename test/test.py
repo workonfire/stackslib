@@ -2210,6 +2210,171 @@ class ServerTest(unittest.TestCase):
         self.assertTrue(state_msgs)
         self.assertEqual(state_msgs[-1]['server_version'], __version__)
 
+    def test_joining_after_finished_game_clears_stale_game_and_broadcasts_full_lobby(self):
+        rules = {'starting_cards': 3, 'card_stacking': False}
+        server = UnoServer(rules)
+        room = Room("aftergame", server.rules.copy())
+        alice = Player("alice")
+        alice_socket = ServerRecordingWebSocket()
+        room.players = {alice.name: alice}
+        room.connections = {alice.name: alice_socket}
+        room.game = Game([alice], rules)
+        room.game.end()
+        server.rooms[room.name] = room
+
+        class QueuedWebSocket(ServerRecordingWebSocket):
+            def __init__(self):
+                super().__init__()
+                self._queue: asyncio.Queue[str | None] = asyncio.Queue()
+                self._received = asyncio.Event()
+
+            async def send(self, message):
+                await super().send(message)
+                self._received.set()
+
+            async def wait_for_type(self, msg_type: str):
+                while not any(m.get('type') == msg_type for m in self.messages):
+                    self._received.clear()
+                    await self._received.wait()
+
+            async def recv(self):
+                item = await self._queue.get()
+                if item is None:
+                    raise EOFError("Closed")
+                return item
+
+            async def __anext__(self):
+                item = await self._queue.get()
+                if item is None:
+                    raise StopAsyncIteration
+                return item
+
+            def push(self, payload: dict[str, object] | None):
+                self._queue.put_nowait(json.dumps(payload) if payload is not None else None)
+
+        async def run_scenario():
+            bob_ws = QueuedWebSocket()
+            charlie_ws = QueuedWebSocket()
+            dave_ws = QueuedWebSocket()
+
+            bob_ws.push({'action': 'join', 'room': 'aftergame', 'name': 'bob'})
+            bob_task = asyncio.create_task(server.handler(bob_ws))
+            await bob_ws.wait_for_type('lobby')
+
+            self.assertIsNone(room.game)
+            self.assertEqual(bob_ws.messages[-1]['type'], 'lobby')
+            self.assertEqual(
+                [p['name'] for p in bob_ws.messages[-1]['players']],
+                ['alice', 'bob'],
+            )
+
+            charlie_ws.push({'action': 'join', 'room': 'aftergame', 'name': 'charlie'})
+            charlie_task = asyncio.create_task(server.handler(charlie_ws))
+            await charlie_ws.wait_for_type('lobby')
+
+            self.assertEqual(charlie_ws.messages[-1]['type'], 'lobby')
+            self.assertEqual(
+                [p['name'] for p in charlie_ws.messages[-1]['players']],
+                ['alice', 'bob', 'charlie'],
+            )
+
+            dave_ws.push({'action': 'join', 'room': 'aftergame', 'name': 'dave'})
+            dave_task = asyncio.create_task(server.handler(dave_ws))
+            await dave_ws.wait_for_type('lobby')
+
+            self.assertEqual(dave_ws.messages[-1]['type'], 'lobby')
+            self.assertEqual(
+                [p['name'] for p in dave_ws.messages[-1]['players']],
+                ['alice', 'bob', 'charlie', 'dave'],
+            )
+
+            bob_ws.push(None)
+            charlie_ws.push(None)
+            dave_ws.push(None)
+            await asyncio.gather(bob_task, charlie_task, dave_task)
+
+        asyncio.run(run_scenario())
+
+    def test_leaving_after_finished_game_broadcasts_lobby_without_crashing(self):
+        rules = {'starting_cards': 3, 'card_stacking': False}
+        server = UnoServer(rules)
+
+        class QueuedWebSocket(ServerRecordingWebSocket):
+            def __init__(self):
+                super().__init__()
+                self._queue: asyncio.Queue[str | None] = asyncio.Queue()
+                self._received = asyncio.Event()
+
+            async def send(self, message):
+                await super().send(message)
+                self._received.set()
+
+            async def wait_for_type(self, msg_type: str):
+                while not any(m.get('type') == msg_type for m in self.messages):
+                    self._received.clear()
+                    await self._received.wait()
+
+            async def recv(self):
+                item = await self._queue.get()
+                if item is None:
+                    raise EOFError("Closed")
+                return item
+
+            async def __anext__(self):
+                item = await self._queue.get()
+                if item is None:
+                    raise StopAsyncIteration
+                return item
+
+            def push(self, payload: dict[str, object] | None):
+                self._queue.put_nowait(json.dumps(payload) if payload is not None else None)
+
+        async def run_scenario():
+            alice_ws = QueuedWebSocket()
+            bob_ws = QueuedWebSocket()
+
+            alice_ws.push({'action': 'join', 'room': 'afterleave', 'name': 'alice'})
+            alice_task = asyncio.create_task(server.handler(alice_ws))
+            await alice_ws.wait_for_type('lobby')
+
+            bob_ws.push({'action': 'join', 'room': 'afterleave', 'name': 'bob'})
+            bob_task = asyncio.create_task(server.handler(bob_ws))
+            await bob_ws.wait_for_type('lobby')
+
+            room = server.rooms['afterleave']
+            room.game = Game([room.players['alice']], rules)
+            room.game.end()
+
+            alice_ws.push(None)
+            await alice_task
+
+            self.assertIsNone(room.game)
+            self.assertEqual(bob_ws.messages[-1]['type'], 'lobby')
+            self.assertEqual([p['name'] for p in bob_ws.messages[-1]['players']], ['bob'])
+
+            bob_ws.push(None)
+            await bob_task
+
+        asyncio.run(run_scenario())
+
+    def test_broadcast_room_state_falls_back_to_lobby_when_game_has_no_players(self):
+        rules = {'starting_cards': 3, 'card_stacking': False}
+        server = UnoServer(rules)
+        room = Room("emptygame", server.rules.copy())
+        alice = Player("alice")
+        bob = Player("bob")
+        bob_socket = ServerRecordingWebSocket()
+        room.players = {bob.name: bob}
+        room.connections = {bob.name: bob_socket}
+        room.game = Game([alice], rules)
+        room.game.players.clear()
+        room.game.end()
+
+        asyncio.run(server._broadcast_room_state(room))
+
+        self.assertEqual(bob_socket.messages[-1]['type'], 'lobby')
+        self.assertEqual([p['name'] for p in bob_socket.messages[-1]['players']], ['bob'])
+
 
 if __name__ == '__main__':
     unittest.main()
