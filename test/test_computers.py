@@ -1,50 +1,14 @@
 import asyncio
-import json
 import unittest
 
 from stackslib.enums import CardColor, CardType
-from stackslib.game import Card, Deck, Game, Player
+from stackslib.game import Card, Game, Player
 from stackslib.server import Room, UnoServer
 
-
-class RecordingWebSocket:
-    def __init__(self, incoming_messages: list[str] | None = None):
-        self.messages = []
-        self.closed = False
-        self._incoming = list(incoming_messages or [])
-
-    async def send(self, message):
-        self.messages.append(json.loads(message))
-
-    async def recv(self):
-        if not self._incoming:
-            raise EOFError("No more messages")
-        return self._incoming.pop(0)
-
-    def __aiter__(self):
-        return self
-
-    async def __anext__(self):
-        if not self._incoming:
-            raise StopAsyncIteration
-        return self._incoming.pop(0)
-
-    async def close(self):
-        self.closed = True
-
-
-class ScriptedDeck(Deck):
-    def __init__(self, cards: list[Card]):
-        self._cards = list(cards)
-
-    def draw(self, number: int = 1) -> list[Card]:
-        drawn = []
-        for _ in range(number):
-            if self._cards:
-                drawn.append(self._cards.pop(0))
-            else:
-                drawn.append(self.stack)
-        return drawn
+try:
+    from test.helpers import RecordingWebSocket, ScriptedDeck
+except ImportError:
+    from helpers import RecordingWebSocket, ScriptedDeck
 
 
 class MultiplayerComputerTest(unittest.TestCase):

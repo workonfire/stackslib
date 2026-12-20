@@ -4,54 +4,32 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from stackslib.game import Player
-from stackslib.rules import DEFAULT_RULES, normalize_rules, parse_rules_input
 from stackslib.exceptions import InvalidRulesError
+from stackslib.rules import DEFAULT_RULES, normalize_rules, parse_rules_input
 from stackslib.server import Room, UnoServer
 
-
-class RecordingWebSocket:
-    def __init__(self, incoming_messages: list[str] | None = None):
-        self.messages = []
-        self.closed = False
-        self._incoming = list(incoming_messages or [])
-
-    async def send(self, message):
-        self.messages.append(json.loads(message))
-
-    async def recv(self):
-        if not self._incoming:
-            raise EOFError("No more messages")
-        return self._incoming.pop(0)
-
-    def __aiter__(self):
-        return self
-
-    async def __anext__(self):
-        if not self._incoming:
-            raise StopAsyncIteration
-        return self._incoming.pop(0)
-
-    async def close(self):
-        self.closed = True
+try:
+    from test.helpers import RecordingWebSocket
+except ImportError:
+    from helpers import RecordingWebSocket
 
 
 class PerRoomRulesTest(unittest.TestCase):
     def test_normalize_rules_with_base_preserves_base_defaults(self):
-        server_defaults = normalize_rules({'starting_cards': 5, 'allow_pass': False})
+        server_defaults = normalize_rules({'starting_cards': 5, 'allow_pass': True})
         room_rules = normalize_rules({'draw_card_queuing': True}, base=server_defaults)
 
         self.assertEqual(room_rules['starting_cards'], 5)
-        self.assertFalse(room_rules['allow_pass'])
+        self.assertTrue(room_rules['allow_pass'])
         self.assertTrue(room_rules['draw_card_queuing'])
         self.assertEqual(room_rules['card_stacking'], DEFAULT_RULES['card_stacking'])
 
     def test_parse_rules_input_accepts_dict_and_json_string_but_not_file_paths(self):
         base = normalize_rules({'starting_cards': 6})
 
-        from_dict = parse_rules_input({'allow_pass': False}, base=base)
+        from_dict = parse_rules_input({'allow_pass': True}, base=base)
         self.assertEqual(from_dict['starting_cards'], 6)
-        self.assertFalse(from_dict['allow_pass'])
+        self.assertTrue(from_dict['allow_pass'])
 
         from_str = parse_rules_input('{"draw_card_stacking": true}', base=base)
         self.assertEqual(from_str['starting_cards'], 6)

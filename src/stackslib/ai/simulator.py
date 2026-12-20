@@ -175,7 +175,7 @@ class _CompactSimState:
             stack_draw=stack_draw,
             stackable_type=stackable_type,
             draw_queuing=bool(rules.get('draw_card_queuing', False)),
-            draw_until_playable=bool(rules.get('draw_until_playable', True)),
+            draw_until_playable=bool(rules.get('draw_until_playable', False)),
             keep_turn_after_draw=bool(rules.get('keep_turn_after_draw_penalty', False)),
             skip_queuing=bool(rules.get('skip_card_queuing', False)),
             skip_multi_turns=bool(rules.get('skip_multiple_turns', False)),

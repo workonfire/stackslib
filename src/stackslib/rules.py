@@ -7,11 +7,11 @@ from stackslib.exceptions import InvalidRulesError
 
 DEFAULT_RULES: dict[str, Any] = {
     'starting_cards': 7,
-    'card_stacking': True,
+    'card_stacking': False,
     'draw_card_stacking': False,
     'draw_card_queuing': False,
-    'draw_until_playable': True,
-    'allow_pass': True,
+    'draw_until_playable': False,
+    'allow_pass': False,
     'keep_turn_after_draw_penalty': False,
     'skip_card_queuing': False,
     'skip_multiple_turns': False,

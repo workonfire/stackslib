@@ -212,7 +212,7 @@ class HeuristicAI(AIStrategy):
             color = ALL_COLORS[col_id]
             opp_weight = beliefs[next_opp.name].color_weights[color]
             threat = self._threat_level(next_opp.card_count)
-            draw_penalty_scale = 1.4 if rules.get('draw_until_playable', True) else 0.8
+            draw_penalty_scale = 1.4 if rules.get('draw_until_playable', False) else 0.8
             belief_relevance = min(1.0, 10.0 / max(next_opp.card_count, 1))
             score += (1.0 - opp_weight) * (4.0 + 9.0 * threat) * draw_penalty_scale * belief_relevance
 
@@ -323,7 +323,7 @@ class HeuristicAI(AIStrategy):
             if has_followup:
                 score += 12.0
             else:
-                score -= 16.0 if rules.get('draw_until_playable', True) else 7.0
+                score -= 16.0 if rules.get('draw_until_playable', False) else 7.0
 
         # 5. Card-type tactical effects
         if card.card_type in DRAW_TYPES:
