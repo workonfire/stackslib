@@ -527,9 +527,15 @@ class GameEngineTest(unittest.TestCase):
         self.assertEqual(event.type, GameEventType.NO_EVENT)
         self.assertEqual(len(alice.hand), 2)
         self.assertIn(Card(CardType.CARD_PLUS_2, CardColor.BLUE), alice.hand)
+        self.assertEqual(table.turn, bob)
+        self.assertEqual(table.pending_draw, 2)
+        self.assertIsNone(table.pending_draw_card_type)
+        self.assertEqual(len(bob.hand), 1)
+        table.draw_card(bob)
         self.assertEqual(len(bob.hand), 3)
+        self.assertEqual(table.pending_draw, 0)
+        self.assertEqual(table.turn, alice)
 
-        table.turn_index = 0
         alice.hand = [
             Card(CardType.CARD_PLUS_4, None),
             Card(CardType.CARD_PLUS_4, None),
@@ -542,7 +548,13 @@ class GameEngineTest(unittest.TestCase):
         self.assertEqual(event.type, GameEventType.AWAIT_COLOR_INPUT)
         self.assertNotIn('stacked_cards', event.payload)
         self.assertEqual(len(alice.hand), 2)
+        self.assertEqual(table.turn, bob)
+        self.assertEqual(table.pending_draw, 4)
+        self.assertIsNone(table.pending_draw_card_type)
+        self.assertEqual(len(bob.hand), 1)
+        table.draw_card(bob)
         self.assertEqual(len(bob.hand), 5)
+        self.assertEqual(table.pending_draw, 0)
 
     def test_draw_card_stacking_enabled_stacks_plus_2_and_plus_4(self):
         alice = Player("alice")
@@ -566,9 +578,15 @@ class GameEngineTest(unittest.TestCase):
         self.assertEqual(event.type, GameEventType.STACKING_ACTIVE)
         self.assertEqual(event.payload['stacked_cards'], [Card(CardType.CARD_PLUS_2, CardColor.BLUE)])
         self.assertEqual(alice.hand, [Card(CardType.CARD_9, CardColor.GREEN)])
+        self.assertEqual(table.turn, bob)
+        self.assertEqual(table.pending_draw, 4)
+        self.assertIsNone(table.pending_draw_card_type)
+        self.assertEqual(len(bob.hand), 1)
+        table.draw_card(bob)
         self.assertEqual(len(bob.hand), 5)
+        self.assertEqual(table.pending_draw, 0)
+        self.assertEqual(table.turn, alice)
 
-        table.turn_index = 0
         alice.hand = [
             Card(CardType.CARD_PLUS_4, None),
             Card(CardType.CARD_PLUS_4, None),
@@ -581,7 +599,13 @@ class GameEngineTest(unittest.TestCase):
         self.assertEqual(event.type, GameEventType.AWAIT_COLOR_INPUT)
         self.assertEqual(event.payload['stacked_cards'], [Card(CardType.CARD_PLUS_4, None)])
         self.assertEqual(alice.hand, [Card(CardType.CARD_9, CardColor.GREEN)])
+        self.assertEqual(table.turn, bob)
+        self.assertEqual(table.pending_draw, 8)
+        self.assertIsNone(table.pending_draw_card_type)
+        self.assertEqual(len(bob.hand), 1)
+        table.draw_card(bob)
         self.assertEqual(len(bob.hand), 9)
+        self.assertEqual(table.pending_draw, 0)
 
     def test_computer_stacks_plus_4_and_sets_color_with_queuing(self):
         bot = Player("Computer")
@@ -851,13 +875,41 @@ class GameEngineTest(unittest.TestCase):
         p3.hand = [Card(CardType.CARD_3, CardColor.RED)]
 
         table_skip.play(Card(CardType.CARD_PLUS_2, CardColor.RED), p1)
+        self.assertEqual(table_skip.turn, p2)
+        self.assertEqual(table_skip.pending_draw, 2)
+        self.assertIsNone(table_skip.pending_draw_card_type)
+        self.assertEqual(len(p2.hand), 1)
+        # Cannot play cards or pass while penalty draw is pending (even matching +2 when queuing is disabled)
+        p2.hand.append(Card(CardType.CARD_PLUS_2, CardColor.BLUE))
+        with self.assertRaises(CardNotPlayableError):
+            table_skip.play(Card(CardType.CARD_PLUS_2, CardColor.BLUE), p2)
+        with self.assertRaises(CardNotPlayableError):
+            table_skip.play(Card(CardType.CARD_2, CardColor.RED), p2)
+        with self.assertRaisesRegex(TurnPassNotAllowedError, r"^You must draw 2 cards\.$"):
+            table_skip.pass_turn(p2)
+        p2.hand.pop()
+
+        drawn = table_skip.draw_card(p2)
+        self.assertEqual(len(drawn), 2)
         self.assertEqual(len(p2.hand), 3)
+        self.assertEqual(table_skip.pending_draw, 0)
         self.assertEqual(table_skip.turn, p3)
 
         table_skip.turn_index = 0
-        p2.hand = [Card(CardType.CARD_2, CardColor.RED)]
+        p2.hand = [Card(CardType.CARD_2, CardColor.RED), Card(CardType.CARD_PLUS_4, None)]
         table_skip.play(Card(CardType.CARD_PLUS_4, None), p1)
-        self.assertEqual(len(p2.hand), 5)
+        self.assertEqual(table_skip.turn, p2)
+        self.assertEqual(table_skip.pending_draw, 4)
+        self.assertIsNone(table_skip.pending_draw_card_type)
+        self.assertEqual(len(p2.hand), 2)
+        with self.assertRaises(CardNotPlayableError):
+            table_skip.play(Card(CardType.CARD_PLUS_4, None), p2)
+        with self.assertRaisesRegex(TurnPassNotAllowedError, r"^You must draw 4 cards\.$"):
+            table_skip.pass_turn(p2)
+        drawn_plus_4 = table_skip.draw_card(p2)
+        self.assertEqual(len(drawn_plus_4), 4)
+        self.assertEqual(len(p2.hand), 6)
+        self.assertEqual(table_skip.pending_draw, 0)
         self.assertEqual(table_skip.turn, p3)
 
         p1, p2, p3 = Player("p1"), Player("p2"), Player("p3")
@@ -878,7 +930,13 @@ class GameEngineTest(unittest.TestCase):
         p3.hand = [Card(CardType.CARD_3, CardColor.RED)]
 
         table_keep.play(Card(CardType.CARD_PLUS_2, CardColor.RED), p1)
+        self.assertEqual(table_keep.turn, p2)
+        self.assertEqual(table_keep.pending_draw, 2)
+        self.assertIsNone(table_keep.pending_draw_card_type)
+        self.assertEqual(len(p2.hand), 2)
+        table_keep.draw_card(p2)
         self.assertEqual(len(p2.hand), 4)
+        self.assertEqual(table_keep.pending_draw, 0)
         self.assertEqual(table_keep.turn, p2)
         table_keep.play(Card(CardType.CARD_2, CardColor.RED), p2)
         self.assertEqual(table_keep.turn, p3)
@@ -887,7 +945,13 @@ class GameEngineTest(unittest.TestCase):
         p2.hand = [Card(CardType.CARD_8, CardColor.GREEN), Card(CardType.CARD_9, CardColor.YELLOW)]
         table_keep.play(Card(CardType.CARD_PLUS_4, None), p1)
         table_keep.stack[0] = Card(CardType.CARD_PLUS_4, CardColor.GREEN)
+        self.assertEqual(table_keep.turn, p2)
+        self.assertEqual(table_keep.pending_draw, 4)
+        self.assertIsNone(table_keep.pending_draw_card_type)
+        self.assertEqual(len(p2.hand), 2)
+        table_keep.draw_card(p2)
         self.assertEqual(len(p2.hand), 6)
+        self.assertEqual(table_keep.pending_draw, 0)
         self.assertEqual(table_keep.turn, p2)
         table_keep.play(Card(CardType.CARD_8, CardColor.GREEN), p2)
         self.assertEqual(table_keep.turn, p3)
@@ -1377,7 +1441,13 @@ class GameEngineTest(unittest.TestCase):
         table.play(Card(CardType.CARD_PLUS_2, CardColor.RED), alice)
         self.assertEqual(len(bob.hand), 1)
         self.assertEqual(table.get_skipped_turns(bob), 0)
+        self.assertEqual(table.turn, charlie)
+        self.assertEqual(table.pending_draw, 2)
+        self.assertIsNone(table.pending_draw_card_type)
+        self.assertEqual(len(charlie.hand), 1)
+        table.draw_card(charlie)
         self.assertEqual(len(charlie.hand), 3)
+        self.assertEqual(table.pending_draw, 0)
         self.assertEqual(table.turn, alice)
 
         # 3-player, keep_turn_after_draw_penalty=True: blocked player is skipped, next unblocked draws and keeps turn
@@ -1397,7 +1467,13 @@ class GameEngineTest(unittest.TestCase):
         table2.play(Card(CardType.CARD_PLUS_4, None), alice2, chosen_color=CardColor.RED)
         self.assertEqual(len(bob2.hand), 1)
         self.assertEqual(table2.get_skipped_turns(bob2), 0)
+        self.assertEqual(table2.turn, charlie2)
+        self.assertEqual(table2.pending_draw, 4)
+        self.assertIsNone(table2.pending_draw_card_type)
+        self.assertEqual(len(charlie2.hand), 1)
+        table2.draw_card(charlie2)
         self.assertEqual(len(charlie2.hand), 5)
+        self.assertEqual(table2.pending_draw, 0)
         self.assertEqual(table2.turn, charlie2)
 
         # 2-player, opponent blocked: penalty is cancelled (neither player draws), skip consumed, turn stays on caster
@@ -1744,6 +1820,64 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(room.game.turn, alice)
         self.assertEqual(bob_socket.messages[0], {'type': 'info', 'message': 'bob drew 8 cards.'})
         self.assertEqual(room.game.last_played_card, Card(CardType.CARD_PLUS_4, CardColor.BLUE))
+
+    def test_server_non_queued_draw_requires_manual_draw_and_blocks_countering(self):
+        rules = {
+            'starting_cards': 3,
+            'draw_card_queuing': False,
+            'keep_turn_after_draw_penalty': False,
+        }
+        server = UnoServer(rules)
+        room = Room("test", server.rules.copy())
+        alice = Player("alice")
+        bob = Player("bob")
+        alice_socket = ServerRecordingWebSocket()
+        bob_socket = ServerRecordingWebSocket()
+        room.players = {alice.name: alice, bob.name: bob}
+        room.connections = {alice.name: alice_socket, bob.name: bob_socket}
+        room.game = Game([alice, bob], rules)
+        room.game.stack = [Card(CardType.CARD_5, CardColor.RED)]
+        alice.hand = [Card(CardType.CARD_PLUS_4, None), Card(CardType.CARD_1, CardColor.GREEN)]
+        bob.hand = [Card(CardType.CARD_PLUS_4, None), Card(CardType.CARD_2, CardColor.BLUE)]
+
+        asyncio.run(server._handle_message(
+            room,
+            alice,
+            '{"action": "play", "card": {"type": "CARD_PLUS_4", "color": null}, "color": "BLUE"}',
+        ))
+
+        self.assertEqual(room.game.pending_draw, 4)
+        self.assertIsNone(room.game.pending_draw_card_type)
+        self.assertEqual(room.game.turn, bob)
+        self.assertEqual(len(bob.hand), 2)
+        state_msgs = [msg for msg in bob_socket.messages if msg.get('type') == 'state']
+        self.assertEqual(state_msgs[-1]['state']['pending_draw'], 4)
+        self.assertIsNone(state_msgs[-1]['state']['pending_draw_card_type'])
+        self.assertTrue(state_msgs[-1]['state']['your_turn'])
+
+        # Bob cannot counter with +4 or pass when draw_card_queuing is disabled
+        bob_socket.messages.clear()
+        asyncio.run(server._handle_message(
+            room,
+            bob,
+            '{"action": "play", "card": {"type": "CARD_PLUS_4", "color": null}, "color": "RED"}',
+        ))
+        self.assertEqual(bob_socket.messages[0]['type'], 'error')
+
+        bob_socket.messages.clear()
+        asyncio.run(server._handle_message(room, bob, '{"action": "pass"}'))
+        self.assertEqual(
+            bob_socket.messages[0],
+            {'type': 'error', 'message': 'You must draw 4 cards.'},
+        )
+
+        # Bob explicitly draws the 4 penalty cards and loses turn
+        bob_socket.messages.clear()
+        asyncio.run(server._handle_message(room, bob, '{"action": "draw"}'))
+        self.assertEqual(len(bob.hand), 6)
+        self.assertEqual(room.game.pending_draw, 0)
+        self.assertEqual(room.game.turn, alice)
+        self.assertEqual(bob_socket.messages[0], {'type': 'info', 'message': 'bob drew 4 cards.'})
 
     def test_server_keep_turn_after_draw_penalty_lets_human_continue_playing(self):
         rules = {

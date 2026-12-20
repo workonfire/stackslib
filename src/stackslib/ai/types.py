@@ -104,7 +104,7 @@ def is_card_playable_raw(
     pending_skips: int,
 ) -> bool:
     if pending_draw > 0:
-        return card_type == pending_draw_card_type
+        return pending_draw_card_type is not None and card_type == pending_draw_card_type
     if pending_skips > 0:
         return card_type == CardType.CARD_SKIP
     if card_type in WILD_TYPES:

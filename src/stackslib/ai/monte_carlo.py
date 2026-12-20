@@ -57,6 +57,8 @@ class MonteCarloAI(AIStrategy):
         for i in range(sim.num_players):
             if i != bot_idx:
                 eff = sim.effective_hand_size(i)
+                if i == sim.turn_index and sim.pending_draw > 0 and not sim.draw_queuing:
+                    eff += sim.pending_draw
                 if eff < min_opp:
                     min_opp = eff
                 opp_sum += eff

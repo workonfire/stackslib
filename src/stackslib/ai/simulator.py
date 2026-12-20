@@ -400,9 +400,9 @@ class _CompactSimState:
         elif tid == _TID_PLUS_4:
             draw_amount = 4 * total_played
 
-        if draw_amount > 0 and self.draw_queuing:
+        if draw_amount > 0:
             self.pending_draw += draw_amount
-            self.pending_draw_type = tid
+            self.pending_draw_type = tid if self.draw_queuing else -1
 
         if self.totals[p_idx] <= 0:
             self.winner = p_idx
@@ -425,12 +425,6 @@ class _CompactSimState:
             if n > 2:
                 self.direction = -self.direction
                 self._set_next_turn()
-        elif draw_amount > 0 and not self.draw_queuing:
-            self._set_next_turn()
-            if self.turn_index != p_idx:
-                self._draw_random(self.turn_index, draw_amount, rng)
-                if not self.keep_turn_after_draw:
-                    self._set_next_turn()
         else:
             self._set_next_turn()
 

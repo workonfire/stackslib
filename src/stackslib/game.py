@@ -173,7 +173,11 @@ class Table:
         Checks whether a card can currently be played considering active draw or skip queues.
         """
         if self.pending_draw > 0:
-            return card.card_type == self.pending_draw_card_type
+            return (
+                self.rules['draw_card_queuing']
+                and self.pending_draw_card_type is not None
+                and card.card_type == self.pending_draw_card_type
+            )
         if self.pending_skips > 0:
             return card.card_type == CardType.CARD_SKIP
         return card.playable(self.last_played_card)
@@ -229,9 +233,11 @@ class Table:
                     stacked_cards.append(matching_card)
 
             total_draw = draw_amount * (1 + len(stacked_cards))
-            if total_draw > 0 and self.rules['draw_card_queuing']:
+            if total_draw > 0:
                 self.pending_draw += total_draw
-                self.pending_draw_card_type = card.card_type
+                self.pending_draw_card_type = (
+                    card.card_type if self.rules['draw_card_queuing'] else None
+                )
 
             resolved_wild_color: Optional[CardColor] = None
             if card.is_wild:
@@ -290,13 +296,6 @@ class Table:
                 if len(self.players) > 2:
                     self.reverse_queue()
                     self.set_next_turn()
-            elif total_draw > 0 and not self.rules['draw_card_queuing']:
-                previous_turn_index = self.turn_index
-                self.set_next_turn()
-                if self.turn_index != previous_turn_index:
-                    self.deal_card(self.turn, total_draw)
-                    if not self.rules['keep_turn_after_draw_penalty']:
-                        self.set_next_turn()
             else:
                 self.set_next_turn()
 
@@ -383,7 +382,9 @@ class Table:
         if player != self.turn:
             raise TurnPassNotAllowedError("It is not your turn.")
         if self.pending_draw > 0:
-            raise TurnPassNotAllowedError(f"You must play a draw card or draw {self.pending_draw} cards.")
+            if self.rules['draw_card_queuing']:
+                raise TurnPassNotAllowedError(f"You must play a draw card or draw {self.pending_draw} cards.")
+            raise TurnPassNotAllowedError(f"You must draw {self.pending_draw} cards.")
         if self.pending_skips > 0:
             top_before = self.last_played_card
             skip_count = self.pending_skips

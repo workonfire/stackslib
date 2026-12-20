@@ -524,8 +524,15 @@ class AITest(unittest.TestCase):
             rules=rules_no_queue,
         )
         sim3_nq.apply_play(0, None, random.Random(0))
-        self.assertEqual(sim3_nq.turn_index, 0)
+        self.assertEqual(sim3_nq.turn_index, 2)
+        self.assertEqual(sim3_nq.pending_draw, 2)
+        self.assertIsNone(sim3_nq.pending_draw_type)
         self.assertEqual(sim3_nq.skipped_turns[1], 0)
+        self.assertEqual(sim3_nq._sim.totals[1], 1)
+        self.assertEqual(sim3_nq._sim.totals[2], 1)
+        sim3_nq.step_turn(random.Random(0))
+        self.assertEqual(sim3_nq.turn_index, 0)
+        self.assertEqual(sim3_nq.pending_draw, 0)
         self.assertEqual(sim3_nq._sim.totals[1], 1)
         self.assertEqual(sim3_nq._sim.totals[2], 3)
 
